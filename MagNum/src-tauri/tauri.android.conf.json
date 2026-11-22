@@ -1,0 +1,10 @@
+{
+  "productName": "MagNum",
+  "build": {
+    "beforeBuildCommand": "npm run build:frontend",
+    "beforeDevCommand": "npm run dev:frontend"
+  },
+  "bundle": {
+    "resources": null
+  }
+}

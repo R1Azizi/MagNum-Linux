@@ -1,3 +1,4 @@
+const { checkConversation } = require('./conversation-access');
 'use strict';
 
 
@@ -75,7 +76,7 @@ class GeminiDriver {
   }
   abort() {
     this.isAborted = true;
-    this.clickStopButton().catch(() => {});
+    return this.clickStopButton().catch(() => {});
   }
   async humanClick(target) {
     if (!this.page || this.page.isClosed()) return false;
@@ -657,20 +658,8 @@ class GeminiDriver {
       console.warn('parkTab warning:', e.message);
     }
   }
-  async checkChatExists(targetUrl) {
-    if (!this.page || this.page.isClosed()) return true;
-    if (!targetUrl || !targetUrl.includes('aistudio.google.com/prompts')) return false;
-    try {
-      if (this.page.url() !== targetUrl) {
-        await this.page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
-        await this.page.waitForTimeout(1500);
-      }
-      const url = this.page.url();
-      if (!url.includes('/prompts/') || url.includes('new_chat')) return false;
-      return await this.page.evaluate(() => !!document.querySelector('textarea, div[contenteditable="true"]'));
-    } catch {
-      return true;
-    }
+  checkConversation(target, diagnose) {
+    return checkConversation(this.page, 'gemini', target, diagnose);
   }
 }
 module.exports = GeminiDriver;
