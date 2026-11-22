@@ -1,9 +1,16 @@
 // Only the provider is simulated. The server, agent, tools and sockets are real.
 const backend = '../src-tauri/resources/backend/';
 const { setTimeout: delay } = require('node:timers/promises');
+let url = 'https://chat.deepseek.com/';
+const conversation = 'https://chat.deepseek.com/a/chat/s/fixture';
 const page = {
   isClosed: () => false,
-  url: () => 'https://chat.deepseek.com/',
+  url: () => url,
+  goto: async target => {
+    url = target;
+    return { status: () => 200 };
+  },
+  waitForFunction: async () => ({ jsonValue: async () => 'ready' }),
   title: async () => 'Test provider',
   on() {},
   evaluate: async fn => String(fn).includes('hasToken') ? { hasToken: true, hasChatInput: true } : false
@@ -21,9 +28,17 @@ replace('browser-driver', class {
     this.message = message;
     if (message.includes('test-activity')) this.activityStep = 0;
   }
+  async startNewChat() {
+    await page.goto('https://chat.deepseek.com/');
+    return true;
+  }
+  checkConversation(target, diagnose) {
+    return require(backend + 'conversation-access').checkConversation(page, 'deepseek', target, diagnose);
+  }
   getDeepThinkState() { return false; }
-  getChatUrl() { return ''; }
+  getChatUrl() { return page.url(); }
   async waitForCompletion() {
+    url = conversation;
     if (this.activityStep !== undefined) {
       return JSON.stringify([
         { action: 'execute_command', params: { command: 'node activity.cjs' } },

@@ -325,6 +325,12 @@ body, html, #root {
   padding-top: 8px;
 }
 
+.android-workspace-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .android-workspace-actions input, .android-workspace-actions select {
   max-width: min(190px, 52vw);
   background: var(--bg-secondary);

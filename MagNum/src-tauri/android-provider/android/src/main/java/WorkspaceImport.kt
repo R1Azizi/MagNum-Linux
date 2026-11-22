@@ -21,7 +21,7 @@ internal class WorkspaceImport(private val activity: Activity) {
             ?: "Imported project"
         val name = label.map { if (it.isLetterOrDigit() || it in " ._-") it else '_' }
             .joinToString("").trim(' ', '.').take(48).ifBlank { "Imported project" }
-        val base = File(activity.filesDir, "agent-workspaces")
+        val base = File(activity.filesDir, workspaceDirectory)
         check(base.isDirectory || base.mkdirs()) { "Could not open app-owned storage." }
         val id = UUID.randomUUID().toString()
         val staging = File(base, ".import-$id")

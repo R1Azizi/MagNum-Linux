@@ -345,6 +345,8 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
               onSelect={openWorkspace}
               onCreate={name => sendAction('create_workspace', { name })}
               onImport={() => sendAction('import_workspace')}
+              onViewFiles={() => openRightTab('files')}
+              onBrowseFiles={() => sendAction('browse_workspaces')}
               onTerminal={() => openRightTab('terminal')}
             />}
             {!isAndroid && sendBlocked && <section role="status" style={{ padding: '10px 16px', background: 'var(--bg-card)' }}>

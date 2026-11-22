@@ -335,7 +335,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
               const id = currentSessionIdRef.current || localStorage.getItem('magnum_last_chat_' + provider) || shared?.id;
               if (id && data.sessions?.some((s: SessionMeta) => s.id === id)) {
                 setAccess({ status: 'checking', detail: '' });
-                socket?.send(JSON.stringify({ action: 'load_session', sessionId: id, restore: !currentSessionIdRef.current, navigationId: ++navigationId.current }));
+                socket?.send(JSON.stringify({ action: 'load_session', sessionId: id, navigationId: ++navigationId.current }));
               } else if (data.currentSessionId) {
                 setAccess({ status: 'checking', detail: '' });
                 socket?.send(JSON.stringify({ action: 'new_chat', provider, navigationId: ++navigationId.current }));
@@ -375,6 +375,9 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
           case 'session_loaded':
             currentSessionIdRef.current = data.session?.id || null;
             if (!isAndroid) setAccess({ status: desktopProtocol.current ? 'checking' : 'ready', detail: '' });
+            if (!isAndroid && data.session?.id && data.session.provider) {
+              localStorage.setItem('magnum_last_chat_' + data.session.provider, data.session.id);
+            }
             setCurrentSessionId(data.session?.id || null);
             setMessages(resolveAtts(data.session?.messages || []));
             if (data.session?.provider) {
@@ -749,7 +752,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     sendAction('open_workspace', { path });
   }, [sendAction]);
 
-  const navigate = useCallback((provider: ProviderId, id: string | null, restore = false) => {
+  const navigate = useCallback((provider: ProviderId, id: string | null) => {
     if ((isAndroid && provider !== 'deepseek') || activeRun.current || pendingRequest.current || ws?.readyState !== WebSocket.OPEN) return;
     const session = sessions.find(item => item.id === id);
     setSelectedProvider(provider);
@@ -762,14 +765,14 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     setHasMoreMessages(false);
     setStreamingState(null);
     const sequence = ++navigationId.current;
-    sendAction(id ? 'load_session' : 'new_chat', { provider, sessionId: id, restore, navigationId: sequence });
+    sendAction(id ? 'load_session' : 'new_chat', { provider, sessionId: id, navigationId: sequence });
     if (!isAndroid && session?.workspacePath && session.workspacePath !== activeWorkspace) sendAction('open_workspace', { path: session.workspacePath, navigationId: sequence });
   }, [ws, sessions, sendAction, activeWorkspace]);
 
   const loadSession = (id: string) => navigate(sessions.find(s => s.id === id)?.provider || 'deepseek', id);
   const selectProvider = (provider: ProviderId) => {
     const remembered = localStorage.getItem('magnum_last_chat_' + provider);
-    navigate(provider, sessions.some(s => s.id === remembered) ? remembered : null, true);
+    navigate(provider, sessions.some(s => s.id === remembered) ? remembered : null);
   };
   const newChat = () => {
     if (activeRun.current || pendingRequest.current) return;
@@ -909,7 +912,10 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     setIsDeepThink,
     selectedProvider,
     setSelectedProvider: selectProvider,
-    accessStatus, accessDetail: access.detail, sendBlocked, accessMessage: [accessLabels[accessStatus], access.detail].filter(Boolean).join(' '),
+    accessStatus, accessDetail: access.detail, sendBlocked,
+    accessMessage: accessStatus === 'missing' && access.detail
+      ? access.detail
+      : [accessLabels[accessStatus], access.detail].filter(Boolean).join(' '),
     newChat, reconnect, composerSequence: navigationId.current,
     defaultProvider,
     setDefaultProvider,

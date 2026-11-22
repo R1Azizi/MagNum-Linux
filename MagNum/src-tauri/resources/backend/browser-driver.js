@@ -216,6 +216,7 @@ class DeepSeekDriver {
 
   
   async sendMessage(text, options = {}) {
+    this.assertSendTarget?.();
     if (!this.page || this.page.isClosed()) throw new Error('مرورگر دیپ‌سیک بسته است.');
     if (typeof options.deepThink === 'boolean') await this.setDeepThink(options.deepThink);
 
@@ -261,6 +262,7 @@ class DeepSeekDriver {
     await this.page.waitForTimeout(300);
 
     
+    this.assertSendTarget?.();
     let isSent = await this.page.evaluate(() => {
       const buttons = Array.from(document.querySelectorAll('div[role="button"], button'));
       const sendBtn = buttons.reverse().find(b => {
@@ -280,6 +282,7 @@ class DeepSeekDriver {
     if (!isSent) {
       const sendLocator = this.page.locator('div[role="button"].ds-button--primary.ds-button--circle:not([disabled]):not(.ds-button--disabled)').last();
       if (await sendLocator.isVisible({ timeout: 500 }).catch(() => false)) {
+        this.assertSendTarget?.();
         await sendLocator.click({ force: true }).catch(() => {});
         isSent = true;
       }
@@ -287,6 +290,7 @@ class DeepSeekDriver {
 
     if (!isSent) {
       await input.focus();
+      this.assertSendTarget?.();
       await this.page.keyboard.press('Enter');
     }
 
@@ -300,6 +304,7 @@ class DeepSeekDriver {
 
     if (stillHasContent) {
       await input.focus();
+      this.assertSendTarget?.();
       await this.page.keyboard.press('Enter');
       await this.page.waitForTimeout(300);
     }

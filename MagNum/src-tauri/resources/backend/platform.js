@@ -38,15 +38,22 @@ function spawnOwnedShell(command, cwd, mode = 'command', extraEnv = {}) {
   const env = { ...process.env, ...extraEnv };
   if (IS_WIN) Object.assign(env, { MAGNUM_SHELL_INPUT: command, MAGNUM_SHELL_MODE: mode });
   const linux = process.platform === 'linux';
-  const child = spawn(linux ? path.join(__dirname, 'owned-shell') : shell,
-    linux ? [shell, command] : args, {
-      cwd, env, detached: !IS_WIN, windowsHide: true, stdio: [linux ? 'pipe' : 'ignore', 'pipe', 'pipe']
+  // Fall back to /bin/sh if the owned-shell supervisor is missing or not
+  // executable (e.g. dev trees where build-fs has not run yet).
+  let useOwned = linux;
+  if (linux) {
+    try { fsSync.accessSync(path.join(__dirname, 'owned-shell'), fsSync.constants.X_OK); }
+    catch { useOwned = false; }
+  }
+  const child = spawn(useOwned ? path.join(__dirname, 'owned-shell') : shell,
+    useOwned ? [shell, command] : args, {
+      cwd, env, detached: !IS_WIN, windowsHide: true, stdio: [useOwned ? 'pipe' : 'ignore', 'pipe', 'pipe']
     });
   let stopped = false;
   function stop() {
     if (stopped || !child.pid) return;
     stopped = true;
-    if (linux) child.stdin.end();
+    if (useOwned && child.stdin) child.stdin.end();
     else if (IS_WIN) child.kill('SIGKILL');
     else {
       try { process.kill(-child.pid, 'SIGKILL'); }
@@ -54,7 +61,7 @@ function spawnOwnedShell(command, cwd, mode = 'command', extraEnv = {}) {
     }
   }
   // A background child can outlive its shell and keep its pipes open.
-  if (!linux && !IS_WIN) child.once('exit', stop);
+  if (!useOwned && !IS_WIN) child.once('exit', stop);
   let failure;
   child.once('error', err => { failure = err; });
   const done = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal, failure })));

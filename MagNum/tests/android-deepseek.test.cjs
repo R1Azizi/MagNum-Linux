@@ -116,6 +116,9 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
           if (request.action === 'capabilities') return { tools };
           if (request.action === 'workspaces') return { paths: [project, other] };
           if (request.action === 'inspect') return { tree: [] };
+          if (request.action === 'browse') {
+            throw new Error('Open Android Files and look for MagNum Workspaces in its locations menu.');
+          }
           if (request.action === 'begin') {
             assert.equal(request.path, project);
             nativeRun = request.runId;
@@ -239,6 +242,8 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
 
     client.send({ action: 'open_workspace', path: project });
     await client.until(event => event.event === 'workspace_loaded' && event.path === project);
+    client.send({ action: 'browse_workspaces' });
+    await client.until(event => event.event === 'android_workspace_status' && event.message?.includes('MagNum Workspaces'));
     client.send({ action: 'send_prompt', prompt: 'Fix the addition test', sessionId: reply.sessionId, autoApproveCommand: true });
     await client.until(event => event.event === 'patch_proposed');
     assert.deepEqual(seenTools, ['read_files']);

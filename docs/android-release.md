@@ -1,6 +1,6 @@
 # MagNum Android release
 
-The release build uses application ID `com.green.magnum`, supports Android 7.0 or later (API 24), and targets Android 16 (API 36). The sideloading artifact contains the ARM64 (`arm64-v8a`) native library. Version 0.2.0 uses Android version code 2000. Keep the application ID and signing key for updates, and increase the version code for each new release.
+The release build uses application ID `com.green.magnum`, supports Android 7.0 or later (API 24), and targets Android 16 (API 36). The sideloading artifact contains the ARM64 (`arm64-v8a`) native library. Version 0.2.1 uses Android version code 2001. Keep the application ID and signing key for updates, and increase the version code for each new release.
 
 ## Build the APK
 
@@ -29,12 +29,12 @@ Run `android:init` on a fresh checkout to create the ignored Gradle project. If 
 
 For an update, use the keystore and alias that signed the previous APK. Keep the private key and password backed up outside the repository. For a separate distribution signing its first APK, create a key once with `keytool -genkeypair -storetype PKCS12 -keyalg RSA -keysize 3072 -validity 10000 -alias magnum-android -keystore /private/path/magnum-android.p12`.
 
-From `MagNum/`, set `MAGNUM_ANDROID_KEYSTORE` to the private keystore path. `apksigner` will prompt for its password. Set `version` to the version in `src-tauri/tauri.conf.json` for the release you are building.
+From `MagNum/`, set `MAGNUM_ANDROID_KEYSTORE` to the private keystore path. `apksigner` will prompt for its password. Use the version in `src-tauri/tauri.android.conf.json` for the release you are building.
 
 ```bash
 build_tools="$ANDROID_HOME/build-tools/36.0.0"
 unsigned=src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk
-version=0.2.0
+version=$(node -p "require('./src-tauri/tauri.android.conf.json').version")
 out=../release
 name="MagNum-$version-android-arm64.apk"
 work_dir=$(mktemp -d)
@@ -53,10 +53,10 @@ rmdir "$work_dir"
 
 Confirm the expected package, version, ABI, and minimum SDK in the metadata. Extract `lib/arm64-v8a/libmagnum_lib.so` from the APK and run `llvm-readelf -lW` on it. The `LOAD` segments should report `0x4000` alignment. This checks the native library itself in addition to the APK alignment check above.
 
-For an install check, run `adb install -r ../release/MagNum-0.2.0-android-arm64.apk` on an ARM64 device with a clean install or a prior release signed with the same key. Launch MagNum and follow the [Android usage guide](android-plan.md).
+For an install check, run `adb install -r "$out/$name"` on an ARM64 device with a clean install or a prior release signed with the same key. Launch MagNum and follow the [Android usage guide](android-plan.md).
 
 See the [Android APK signing reference](https://developer.android.com/tools/apksigner) and [APK alignment reference](https://developer.android.com/tools/zipalign) for the signing tools.
 
 ## Publish on GitHub
 
-Push the release commit, then create a GitHub Release from that commit with a version tag such as `v0.2.0-android`. Attach the signed APK and its `.sha256` file from `release/`. List the supported Android version and ABI in the release notes.
+Push the release commit, then create a GitHub Release from that commit with a version tag such as `v0.2.1-android`. Attach the signed APK and its `.sha256` file from `release/`. List the supported Android version and ABI in the release notes.

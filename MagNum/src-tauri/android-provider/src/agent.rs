@@ -85,6 +85,10 @@ pub async fn android_agent<R: Runtime>(
             }
             Ok(result)
         }
+        "browse" => mobile
+            .run_mobile_plugin_async("browseWorkspaces", json!({}))
+            .await
+            .map_err(|e| e.to_string()),
         "create" => {
             let name = field("name").trim();
             if name.is_empty()

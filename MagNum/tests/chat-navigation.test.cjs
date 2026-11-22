@@ -11,6 +11,7 @@ const { chromium } = require(path.join(backend, 'node_modules/playwright'));
 const WebSocket = require(path.join(backend, 'node_modules/ws'));
 const { launchStealthContext, releaseProviderContext } = require(path.join(backend, 'stealth'));
 const { conversationPath } = require(path.join(backend, 'conversation-access'));
+const GeminiDriver = require(path.join(backend, 'gemini-driver'));
 const linux = process.platform === 'linux' && !!process.env.DISPLAY;
 const options = { executablePath: '/usr/bin/chromium', headless: true };
 const launchOptions = { ...options, args: ['--remote-debugging-port=0'] };
@@ -29,8 +30,8 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
   });
   const fixtures = [];
   for (const [provider, profile, url] of [
-    ['deepseek', 'magnum-profile', 'https://chat.deepseek.com/a/chat/test'],
-    ['gemini', 'gemini-profile', 'https://aistudio.google.com/prompts/test'],
+    ['deepseek', 'magnum-profile', 'https://chat.deepseek.com/a/chat/s/test'],
+    ['gemini', 'gemini-profile', 'https://aistudio.google.com/u/0/prompts/test'],
     ['chatgpt', 'chatgpt-profile', 'https://chatgpt.com/c/test']
   ]) {
     const context = await chromium.launchPersistentContext(path.join(dir, profile), launchOptions);
@@ -40,11 +41,27 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
     const page = await context.newPage();
     const fixture = { provider, url, page, unrelated, response: 200 };
     fixtures.push(fixture);
-    await context.route('https://**/*', route => route.fulfill({
-      status: route.request().url() === url ? fixture.response : 200,
-      contentType: 'text/html',
-      body: fixture.response === 403 && route.request().url() === url ? 'You do not have permission to access this chat' : '<div class="ds-message" data-message-author-role="user"><ms-chat-turn>Original history</ms-chat-turn></div><textarea id="prompt-textarea"></textarea>'
-    }));
+    await context.route('https://**/*', route => {
+      const target = route.request().url();
+      return route.fulfill({
+        status: target === url ? fixture.response : 200,
+        contentType: 'text/html',
+        body: fixture.response === 403 && target === url ? 'You do not have permission to access this chat' : `
+          <div class="ds-message" data-message-author-role="user"><ms-chat-turn>Original history</ms-chat-turn></div>
+          <textarea id="prompt-textarea"></textarea>
+          <script>
+            if (${target === fixture.redirectFrom}) history.replaceState(null, '', ${JSON.stringify(url)});
+            const input = document.querySelector('textarea');
+            if (${Boolean(fixture.changeOnInput)}) input.addEventListener('input', () => history.pushState(null, '', '/u/0/prompts/new_chat'));
+            input.addEventListener('keydown', event => {
+              if (event.ctrlKey && event.key === 'Enter') {
+                document.body.dataset.sent = location.pathname;
+                event.target.value = '';
+              }
+            });
+          </script>`
+      });
+    });
     await page.goto(url);
     const session = store.createSession(provider, { provider, accountKey: JSON.stringify([provider, profile]) });
     session.deepseekUrl = url;
@@ -88,20 +105,44 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
       assert.equal(local.messages[0].text, fixture.provider + ' history');
     }
     fixture.response = 404;
-    const reset = await navigate(fixture, 'load_session', { restore: true });
-    assert.equal(reset.sessionId, null);
-    assert.equal(reset.status, 'ready');
-    assert.equal(conversationPath(fixture.provider, fixture.page.url()), null);
+    const restored = await navigate(fixture, 'load_session', { restore: true });
+    assert.equal(restored.sessionId, fixture.id);
+    assert.equal(restored.status, 'missing');
+    assert.equal(fixture.page.url(), fixture.url);
     assert.match(fixture.unrelated.url(), /unrelated/);
     fixture.response = 200;
   }
+  const gemini = fixtures[1];
+  gemini.redirectFrom = 'https://aistudio.google.com/prompts/test';
+  const redirected = store.createSession('Redirected Gemini URL', { provider: 'gemini' });
+  redirected.deepseekUrl = gemini.redirectFrom;
+  store.saveSession(redirected);
+  assert.equal((await navigate({ id: redirected.id, provider: 'gemini' })).status, 'ready');
+  await new GeminiDriver(gemini.page).sendMessage('Continue this conversation');
+  assert.equal(gemini.page.url(), gemini.url);
+  assert.equal(await gemini.page.locator('body').getAttribute('data-sent'), '/u/0/prompts/test');
+  send('set_workspace', { path: dir });
+  gemini.changeOnInput = true;
+  send('send_prompt', { provider: 'gemini', sessionId: redirected.id, prompt: 'Stay in this chat', requestId: 'changed' });
+  for (let i = 0; i < 200 && !events.some(e => e.event === 'task_stopped' && e.sessionId === redirected.id); i++) await delay(50);
+  assert.ok(events.some(e => e.event === 'session_access' && e.requestId === 'changed' && e.status === 'temporary'));
+  assert.equal(await gemini.page.locator('body').getAttribute('data-sent'), null);
+  assert.equal(store.loadSession(redirected.id).messageCount, 0);
+  gemini.changeOnInput = false;
   send('load_session', { sessionId: fixtures[0].id, navigationId: ++sequence });
   send('load_session', { sessionId: fixtures[1].id, navigationId: ++sequence });
   assert.equal((await navigate(fixtures[2])).sessionId, fixtures[2].id);
   assert.equal((await navigate(fixtures[2], 'new_chat')).status, 'ready');
+  assert.equal(conversationPath('chatgpt', fixtures[2].page.url()), null);
   const legacy = store.createSession('Legacy');
   store.appendMessage(legacy.id, { text: 'Local legacy message' });
-  assert.equal((await navigate({ id: legacy.id, provider: 'deepseek' })).status, 'ready');
+  assert.equal((await navigate({ id: legacy.id, provider: 'deepseek' })).status, 'missing');
+  assert.equal(store.loadSession(legacy.id).messages.length, 1);
+  assert.equal(fixtures[0].page.url(), fixtures[0].url);
+  send('set_workspace', { path: dir });
+  send('send_prompt', { provider: 'deepseek', sessionId: legacy.id, prompt: 'must stay local', requestId: 'unlinked' });
+  for (let i = 0; i < 100 && !events.some(e => e.event === 'task_stopped' && e.sessionId === legacy.id); i++) await delay(50);
+  assert.ok(events.some(e => e.event === 'session_access' && e.requestId === 'unlinked' && e.status === 'missing'));
   assert.equal(store.loadSession(legacy.id).messages.length, 1);
   const identity = require('node:crypto').createHash('sha256').update('original@example.test').digest('hex');
   const sameProfile = store.createSession('Account changed inside its profile', { provider: 'gemini', accountIdentity: identity });
@@ -121,29 +162,30 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
   assert.equal((await navigate({ id: differentOwner.id, provider: 'gemini' })).status, 'denied');
   send('set_workspace', { path: dir });
   send('send_prompt', { provider: 'gemini', sessionId: differentOwner.id, prompt: 'must stay local' });
-  for (let i = 0; i < 100 && !events.some(e => e.event === 'task_stopped'); i++) await delay(50);
+  for (let i = 0; i < 100 && !events.some(e => e.event === 'task_stopped' && e.sessionId === differentOwner.id); i++) await delay(50);
   assert.ok(events.some(e => e.event === 'session_access' && e.runId && e.status === 'denied'));
   assert.equal(store.loadSession(differentOwner.id).messageCount, 0);
-  assert.equal(store.getSessions().length, 6);
+  assert.equal(store.getSessions().length, 7);
   await t.test('built chat UI gates Send and restores the selected provider', async uiTest => {
     const dist = path.resolve(__dirname, '../dist');
     if (!await fs.stat(path.join(dist, 'index.html')).catch(() => null)) return uiTest.skip('Run npm run build first');
     const browser = await chromium.launch(options);
     uiTest.after(() => browser.close());
     const ui = await browser.newPage({ permissions: ['local-network-access'] });
-    await ui.addInitScript(({ port, token }) => {
+    await ui.addInitScript(({ port, token, lastChat }) => {
       window.__TAURI_INTERNALS__ = { invoke: async command =>
         command.includes('backend_port') ? port : command === 'read_ws_token' ? token : null };
-    }, { port: Number(await read('.backend-port')), token: await read('.ws-token') });
+      localStorage.setItem('magnum_last_chat_deepseek', lastChat);
+    }, { port: Number(await read('.backend-port')), token: await read('.ws-token'), lastChat: fixtures[0].id });
     await ui.route('http://localhost:1430/**', route => {
       const file = new URL(route.request().url()).pathname.slice(1) || 'index.html';
       return route.fulfill({ path: path.join(dist, file) });
     });
+    fixtures[0].response = 404;
     await ui.goto('http://localhost:1430/');
     const saved = provider => ui.locator('aside .session-row').filter({ hasText: provider + ' history' });
-    fixtures[0].response = 404;
-    await saved('deepseek').click();
     await ui.getByText('The provider reports that this conversation is missing.', { exact: false }).waitFor();
+    await ui.locator('main').getByText('deepseek history', { exact: true }).first().waitFor();
     await ui.locator('main textarea').fill('keep this draft');
     assert.ok(await ui.getByRole('button', { name: 'Send', exact: true }).isDisabled());
     await ui.locator('main textarea').press('Enter');

@@ -7,7 +7,7 @@ const http = require('node:http');
 const { exec, spawn } = require('node:child_process');
 const platform = require('./platform');
 const { WebSocketServer } = require('ws');
-const { remoteProvider, conversationPath, diagnosisStatus, accountIdentity } = require('./conversation-access');
+const { remoteProvider, conversationPath, sameConversation, isNewPage, diagnosisStatus, accountIdentity } = require('./conversation-access');
 const { launchStealthContext, releaseProviderContext, selectProviderTab, providerSignInTab } = require('./stealth');
 const ProjectTools = require('./tools');
 const DeepSeekDriver = require('./browser-driver');
@@ -351,15 +351,15 @@ function profileKey(provider) {
 }
 
 const diagnoses = { deepseek: diagnoseSession, gemini: diagnoseGeminiSession, chatgpt: diagnoseChatGptSession };
-function isNewPage(provider, value) {
-  if (remoteProvider(value) !== provider) return false;
-  const pathname = new URL(value).pathname;
-  return provider === 'gemini' ? /\/prompts\/new_chat\/?$/.test(pathname) : pathname === '/';
-}
-
 function invalidateUploadedFiles(provider) {
   for (const entry of staging[provider].entries.values()) entry.uploaded = false;
 }
+
+function hasUnlinkedHistory(session) {
+  return session?.messageCount > 0 && !conversationPath(session.provider, session.deepseekUrl);
+}
+
+const unlinkedHistoryDetail = 'MagNum could not recover the provider link for this chat. Your local history is still available.';
 
 async function savedAccess(session) {
   const { provider, deepseekUrl } = session;
@@ -368,21 +368,18 @@ async function savedAccess(session) {
   if (session.accountKey && session.accountKey !== profileKey(provider)) return 'denied';
   const driver = makeDriver(provider);
   let status;
-  if (deepseekUrl && !isNewPage(provider, deepseekUrl)) {
-    if (session.accountIdentity) {
-      const currentIdentity = await accountIdentity(page);
-      if (currentIdentity && currentIdentity !== session.accountIdentity) return 'denied';
-    }
+  if (conversationPath(provider, deepseekUrl)) {
     invalidateUploadedFiles(provider);
     status = await driver.checkConversation(deepseekUrl, diagnoses[provider]);
   } else {
     status = diagnosisStatus(await diagnoses[provider](page));
   }
-  if (status !== 'ready') return status;
-  const identity = await accountIdentity(page);
-  if (session.accountIdentity && !identity) return 'temporary';
-  if (session.accountIdentity && session.accountIdentity !== identity) return 'denied';
-  return 'ready';
+  if (session.accountIdentity && (status === 'ready' || status === 'missing')) {
+    const identity = await accountIdentity(page);
+    if (identity && session.accountIdentity !== identity) return 'denied';
+    if (status === 'ready' && !identity) return 'temporary';
+  }
+  return status;
 }
 
 const TERMINAL_MAX = 400;
@@ -1849,25 +1846,34 @@ async function executePrompt(data, run) {
   let status;
   let detail;
   let page;
-  const isFirstMessage = !saved || !conversationPath(provider, saved.deepseekUrl);
+  let conversationUrl = conversationPath(provider, saved?.deepseekUrl) ? saved.deepseekUrl : null;
+  const isFirstMessage = !conversationUrl;
+  const accessFailure = (status, detail, requestId) => {
+    emit({ event: 'session_access', sessionId: currentSessionId, status, detail, requestId });
+  };
   runStep(run, 'Checking provider access');
   try {
-    await prepareProviderPage(provider, saved?.deepseekUrl);
-    page = providerPage(provider);
-    status = saved ? await savedAccess(saved) : diagnosisStatus(await diagnoses[provider](page));
-    if (status === 'ready' && isFirstMessage && !isNewPage(provider, page.url())) {
-      invalidateUploadedFiles(provider);
-      const opened = await makeDriver(provider).startNewChat();
-      status = diagnosisStatus(await diagnoses[provider](page));
-      if (status === 'ready' && (!opened || !isNewPage(provider, page.url()))) status = 'temporary';
+    if (hasUnlinkedHistory(saved)) {
+      status = 'missing';
+      detail = unlinkedHistoryDetail;
+    } else {
+      page = await prepareProviderPage(provider, conversationUrl);
+      status = saved ? await savedAccess(saved) : diagnosisStatus(await diagnoses[provider](page));
+      if (status === 'ready' && isFirstMessage && !isNewPage(provider, page.url())) {
+        invalidateUploadedFiles(provider);
+        const opened = await makeDriver(provider).startNewChat();
+        status = diagnosisStatus(await diagnoses[provider](page));
+        if (status === 'ready' && (!opened || !isNewPage(provider, page.url()))) status = 'temporary';
+      }
     }
   } catch (error) {
-    status = page && !page.isClosed() ? 'temporary' : 'disconnected';
+    const currentPage = providerPage(provider);
+    status = currentPage && !currentPage.isClosed() ? 'temporary' : 'disconnected';
     detail = error.message;
   }
   run.signal.throwIfAborted();
   if (status !== 'ready') {
-    emit({ event: 'session_access', sessionId: currentSessionId, status, detail, requestId: data.requestId });
+    accessFailure(status, detail, data.requestId);
     throw new Error(detail || 'Cannot send to this conversation (' + status + ').');
   }
   if (saved && (!saved.accountKey || !saved.accountIdentity)) {
@@ -1894,17 +1900,39 @@ async function executePrompt(data, run) {
      : geminiThinkingLevel;
    const chatgptThink = typeof data.chatgptThink === 'boolean' ? data.chatgptThink : chatgptThinkEnabled;
 
+  let promptSent = false;
+  const captureConversation = (url) => {
+    if (conversationUrl || !conversationPath(provider, url)) return;
+    conversationUrl = url;
+    const session = sessionStore.loadSession(taskSessionId);
+    if (session) {
+      session.deepseekUrl = url;
+      sessionStore.saveSession(session);
+    }
+  };
+  const assertSendTarget = () => {
+    run.signal.throwIfAborted();
+    if (page === providerPage(provider) && !page.isClosed() && (conversationUrl
+      ? sameConversation(provider, conversationUrl, page.url())
+      : isNewPage(provider, page.url()))) return;
+    const error = new Error('The provider browser changed chats. Check the saved conversation before sending again.');
+    error.code = 'PROVIDER_CHAT_CHANGED';
+    throw error;
+  };
   try {
     markConnected(provider);
     run.signal.throwIfAborted();
     const driver = makeDriver(provider);
     if (!driver) throw new Error('Provider browser disconnected. Reconnect before sending.');
+    driver.assertSendTarget = assertSendTarget;
+    assertSendTarget();
     if (!currentSessionId) {
       const title = data.prompt.slice(0, 45).replace(/\n/g, ' ') || 'Coding Mission';
       const newSess = await sessionStore.createSession(title, { workspacePath: currentTools.workspaceDir, provider, accountKey: run.accountKey, accountIdentity: await accountIdentity(providerPage(provider)) });
       currentSessionId = newSess.id;
       taskSessionId = newSess.id;
       attachRunToSession(run, taskSessionId);
+      emit({ event: 'sessions_list', sessions: sessionStore.getSessions(), currentSessionId });
     }
 
     runStep(run, 'Preparing prompt and attachments');
@@ -1963,17 +1991,8 @@ async function executePrompt(data, run) {
     }
 
     run.signal.throwIfAborted();
+    assertSendTarget();
     const skill = typeof data.skill === 'string' ? data.skill : null;
-    await sessionStore.appendMessage(currentSessionId, {
-      role: 'user',
-      text: data.prompt,
-      skill: skill || undefined,
-      attachments: attachmentMeta.length ? attachmentMeta : undefined,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    });
-
-    const updatedList = await sessionStore.getSessions();
-    emit({ event: 'sessions_list', sessions: updatedList, currentSessionId });
 
     const agent = new CodingAgent(driver, currentTools, (event, payload) => {
       if (activeRun !== run) return;
@@ -1989,19 +2008,28 @@ async function executePrompt(data, run) {
         return;
       }
 
+      if (event === 'provider_prompt_sent') {
+        promptSent = true;
+        captureConversation(payload.url);
+        sessionStore.appendMessage(taskSessionId, {
+          role: 'user',
+          text: data.prompt,
+          skill: skill || undefined,
+          attachments: attachmentMeta.length ? attachmentMeta : undefined,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        });
+        emit({ event: 'sessions_list', sessions: sessionStore.getSessions(), currentSessionId });
+        return;
+      }
+      if (event === 'chat_url_captured') {
+        captureConversation(payload.url);
+        return;
+      }
       // A write can finish after Stop while the run still owns the workspace.
       if (run.signal.aborted && !(event === 'agent_message' && payload.edits?.length)) return;
       if (event === 'run_step') {
         runStep(run, payload.text);
         return;
-      }
-      if (event === 'chat_url_captured' && conversationPath(provider, payload.url)) {
-        const session = sessionStore.loadSession(taskSessionId);
-        if (session && (!session.deepseekUrl || isNewPage(provider, session.deepseekUrl))) {
-          session.deepseekUrl = payload.url;
-          if (!session.provider) session.provider = provider;
-          sessionStore.saveSession(session);
-        }
       }
        if (event === 'network_retry') {
          const message = `Network error — retry ${payload.attempt}/${payload.max}`;
@@ -2113,25 +2141,18 @@ async function executePrompt(data, run) {
     });
 
 
-      run.signal.throwIfAborted();
-      const currentUrl = await driver.getChatUrl();
-      if (conversationPath(provider, currentUrl)) {
-       const session = await sessionStore.loadSession(taskSessionId);
-       if (session && (!session.deepseekUrl || isNewPage(provider, session.deepseekUrl))) {
-         session.deepseekUrl = currentUrl;
-         if (!session.provider) session.provider = provider;
-         await sessionStore.saveSession(session);
-       }
+     if (!run.signal.aborted) {
+       try { treeSnapshots.set(taskSessionId, await currentTools.getProjectTree()); } catch {}
      }
-
-
-     try { treeSnapshots.set(taskSessionId, await currentTools.getProjectTree()); } catch {}
 
 
   } catch (err) {
 
     if (run.signal.aborted) return;
     console.error('Agent execution error:', err.message);
+    if (err.code === 'PROVIDER_CHAT_CHANGED') {
+      accessFailure('temporary', err.message, promptSent ? undefined : data.requestId);
+    }
 
     if (err.code === 'DS_SESSION_EXPIRED' || (err.message && err.message.includes('DS_SESSION_EXPIRED'))) {
       await handleDeepSeekSessionExpired('mid-task');
@@ -2168,6 +2189,9 @@ async function executePrompt(data, run) {
       : err.message;
 
     emit({ event: 'error', message: safeMessage });
+  } finally {
+    if (promptSent && !page.isClosed()) captureConversation(page.url());
+    if (promptSent && !conversationUrl) accessFailure('missing', unlinkedHistoryDetail);
   }
 }
 
@@ -2469,28 +2493,31 @@ wss.on('connection', (ws) => {
     }
 
     if (navigating) {
-      let session = data.sessionId && sessionStore.loadSession(data.sessionId, 30);
+      const session = data.sessionId && sessionStore.loadSession(data.sessionId, 30);
       const provider = session?.provider || (Object.hasOwn(profileDirs, data.provider) ? data.provider : 'deepseek');
       const reply = (event, fields) => {
         if (generation === navigationGeneration && ws.readyState === 1) {
           ws.send(JSON.stringify({ event, navigationId: data.navigationId, provider, ...fields }));
         }
       };
+      if (data.action === 'load_session' && !session) {
+        reply('session_access', { sessionId: data.sessionId, status: 'missing', detail: 'This chat is no longer in MagNum’s local history.' });
+        return;
+      }
       if (currentSessionId !== (session?.id || null)) await clearProviderStaging(provider);
       currentSessionId = session?.id || null;
       if (session) reply('session_loaded', { session });
       let status = 'ready';
       let detail;
       try {
+        if (hasUnlinkedHistory(session)) {
+          reply('session_access', { sessionId: session.id, status: 'missing', detail: unlinkedHistoryDetail });
+          return;
+        }
         await prepareProviderPage(provider, session?.deepseekUrl);
         if (generation !== navigationGeneration) return;
         if (session) status = await savedAccess(session);
         if (generation !== navigationGeneration) return;
-        if (session && data.restore && ['missing', 'denied'].includes(status)) {
-          currentSessionId = null;
-          session = null;
-          status = 'ready';
-        }
         if (!session && status === 'ready') {
           await clearProviderStaging(provider);
           const opened = await makeDriver(provider).startNewChat();

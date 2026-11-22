@@ -481,11 +481,8 @@ class ChatGptDriver {
   }
 
   async sendMessage(text, options = {}) {
+    this.assertSendTarget?.();
     if (!this.page || this.page.isClosed()) throw new Error('پنجره مرورگر ChatGPT بسته است.');
-    if (!/chatgpt\.com/.test(this.page.url())) {
-      await this.page.goto(CHATGPT_NEW_CHAT, { waitUntil: 'domcontentloaded', timeout: 25000 });
-      await this.page.waitForTimeout(1200);
-    }
 
     const auth = await this.getAuthState();
     if (auth.status === 'login_page') {
@@ -545,15 +542,18 @@ class ChatGptDriver {
 
     let sent = false;
     for (let attempt = 1; attempt <= 3 && !sent; attempt++) {
+      this.assertSendTarget?.();
       const clicked = await this.clickSendButton();
       if (!clicked) {
         await input.focus().catch(() => {});
+        this.assertSendTarget?.();
         await this.page.keyboard.press('Enter');
       }
       await this.page.waitForTimeout(800);
       sent = await isSent();
       if (!sent) {
         await input.focus().catch(() => {});
+        this.assertSendTarget?.();
         await this.page.keyboard.press('Enter');
         await this.page.waitForTimeout(700);
         sent = await isSent();

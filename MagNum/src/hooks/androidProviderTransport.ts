@@ -551,6 +551,12 @@ Continue the requested task with exactly one fenced JSON action.`;
       case 'open_workspace':
         void this.changeWorkspace(action);
         break;
+      case 'browse_workspaces':
+        this.emit('android_workspace_status');
+        void androidAgent('browse').catch(error => {
+          this.emit('android_workspace_status', { message: errorMessage(error) });
+        });
+        break;
       case 'read_file':
         if (action.filename) void this.inspectFile(action.filename);
         break;

@@ -310,11 +310,8 @@ class GeminiDriver {
   }
   
   async sendMessage(text, options = {}) {
+    this.assertSendTarget?.();
     if (!this.page || this.page.isClosed()) throw new Error('پنجره مرورگر Gemini بسته است.');
-    if (!this.page.url().includes('aistudio.google.com/prompts')) {
-      await this.page.goto(AI_STUDIO_NEW_CHAT, { waitUntil: 'domcontentloaded', timeout: 20000 });
-      await this.page.waitForTimeout(1200);
-    }
     
     await this.ensureModel(AI_STUDIO_MODEL);
     if (options.thinkingLevel) {
@@ -338,6 +335,7 @@ class GeminiDriver {
     console.log(`✅ AI Studio injection OK (method: ${result.via})`);
     await this.page.waitForTimeout(300);
     
+    this.assertSendTarget?.();
     await this.page.keyboard.press('Control+Enter');
     await this.page.waitForTimeout(600);
     
@@ -349,7 +347,10 @@ class GeminiDriver {
     });
     if (!started) {
       const runBtn = this.page.locator('ms-run-button').last();
-      if (await runBtn.isVisible({ timeout: 800 }).catch(() => false)) await this.humanClick(runBtn);
+      if (await runBtn.isVisible({ timeout: 800 }).catch(() => false)) {
+        this.assertSendTarget?.();
+        await this.humanClick(runBtn);
+      }
     }
     await this.page.waitForTimeout(800);
   }

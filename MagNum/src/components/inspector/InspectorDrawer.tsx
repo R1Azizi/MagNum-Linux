@@ -180,14 +180,17 @@ const FileTreeNode: React.FC<{ node: FileNode; depth: number; selected: string; 
   const [open, setOpen] = useState(false);
   return (
     <div>
-      <div
+      <button
+        type="button"
+        aria-expanded={node.isDir ? open : undefined}
+        aria-current={!node.isDir && selected === node.relPath ? 'true' : undefined}
         onClick={() => (node.isDir ? setOpen(o => !o) : onOpen(node.relPath))}
         className="hover-bright"
-        style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '3px 6px', paddingLeft: 6 + depth * 10, borderRadius: 4, cursor: 'pointer', fontSize: 11.5, color: selected === node.relPath ? 'var(--accent-green)' : 'var(--text-muted)', background: selected === node.relPath ? 'var(--accent-green-dim)' : 'transparent' }}
+        style={{ display: 'flex', alignItems: 'center', width: '100%', textAlign: 'start', border: 0, minHeight: isAndroid ? 44 : undefined, gap: 5, padding: '3px 6px', paddingLeft: 6 + depth * 10, borderRadius: 4, cursor: 'pointer', fontSize: 11.5, color: selected === node.relPath ? 'var(--accent-green)' : 'var(--text-muted)', background: selected === node.relPath ? 'var(--accent-green-dim)' : 'transparent' }}
       >
-        <span style={{ color: 'var(--text-dim)', fontSize: 10 }}>{node.isDir ? (open ? '▾' : '▸') : '•'}</span>
+        <span aria-hidden="true" style={{ color: 'var(--text-dim)', fontSize: 10 }}>{node.isDir ? (open ? '▾' : '▸') : '•'}</span>
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node.name}</span>
-      </div>
+      </button>
       {node.isDir && open && (node.children || []).map(c => (
         <FileTreeNode key={c.relPath} node={c} depth={depth + 1} selected={selected} onOpen={onOpen} />
       ))}
@@ -1090,12 +1093,13 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
         )}
         {tab === 'files' && (
           <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
-            <div style={{ width: 190, minWidth: 190, borderRight: '1px solid var(--border-subtle)', overflowY: 'auto', padding: '6px 4px' }}>
+            <div style={{ flex: isAndroid ? '0 0 min(190px, 40%)' : '0 0 190px', minWidth: 0, borderRight: '1px solid var(--border-subtle)', overflowY: 'auto', padding: '6px 4px' }}>
+              {isAndroid && !fileTree.length && <p>No files to display.</p>}
               {fileTree.map(n => (
                 <FileTreeNode key={n.relPath} node={n} depth={0} selected={selectedFileName} onOpen={onOpenFile} />
               ))}
             </div>
-            <div style={{ flex: 1 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
               {isAndroid ? (
                 <pre className="code-font selectable-text" style={{ margin: 0, padding: 8, overflow: 'auto', height: '100%' }}>
                   {selectedFileContent ?? 'Tap a file to inspect'}

@@ -53,11 +53,19 @@ are disabled.
 ## Workspaces and tools
 
 **Import Android folder** opens the system folder picker on supported devices
-and copies the chosen tree to MagNum's app-owned storage. The workspace picker
-shows where the working copy is saved. Future edits and tests use that copy.
+and copies the chosen tree to MagNum's app-owned storage. Future edits and tests
+use that copy.
 Reopening the copy requires no access to the original folder. Import limits
 are 128 MiB, 4,000 entries and 24 directory levels. Virtual documents require
 a regular local copy for import.
+
+With a workspace selected, use **Workspace → View files in MagNum** to inspect
+text files. Use **Workspace → Open Android Files** and choose a folder under
+**MagNum Workspaces** to open or copy files, including binary files. You can
+also select **MagNum Workspaces** directly from the system file browser's
+locations menu. This location provides read-only access to the working copies,
+including workspaces created by earlier versions of MagNum. To work on an
+external copy, copy it to a writable folder in Android Files.
 
 Android dispatches listing, literal search, numbered UTF-8 reads, creation
 and patching in-process through `magnum-core` and `magnum-fs`. The agent

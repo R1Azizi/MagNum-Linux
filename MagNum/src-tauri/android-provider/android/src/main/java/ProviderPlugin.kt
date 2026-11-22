@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Dialog
 import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -248,6 +249,24 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private var importing = false
+
+    @Command
+    fun browseWorkspaces(invoke: Invoke) {
+        activity.runOnUiThread {
+            for (action in listOf(Intent.ACTION_VIEW, "android.provider.action.BROWSE")) {
+                try {
+                    activity.startActivity(WorkspaceDocumentsProvider.browse(activity, action))
+                    invoke.resolve()
+                    return@runOnUiThread
+                } catch (_: ActivityNotFoundException) {
+                    // Some Android versions register only one of the two browse actions.
+                } catch (_: SecurityException) {
+                    // Some file browsers reserve their browse activity for system callers.
+                }
+            }
+            invoke.reject("Open Android Files and look for MagNum Workspaces in its locations menu.")
+        }
+    }
 
     @Command
     fun importWorkspace(invoke: Invoke) {

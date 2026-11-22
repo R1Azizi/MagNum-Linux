@@ -613,10 +613,7 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
     await this.driver.sendMessage(initialMessage, options);
     if (sendingFullPrompt) this._systemPromptSent = true;
 
-    const liveUrl = await this.driver.getChatUrl();
-    if (liveUrl) {
-      this.emit('chat_url_captured', { url: liveUrl });
-    }
+    this.emit('provider_prompt_sent', { url: await this.driver.getChatUrl() });
 
     let rateLimitStop = false;
     let noNewStop = false;
@@ -646,6 +643,8 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
               this.emit('agent_status', { text: statusText });
             }
           );
+          this.emit('chat_url_captured', { url: await this.driver.getChatUrl() });
+          if (!this.isStopped) this.driver.assertSendTarget?.();
           break;
         } catch (waitErr) {
           if (waitErr.code === 'NO_NEW_RESPONSE' || (waitErr.message && waitErr.message.includes('NO_NEW_RESPONSE'))) {

@@ -2,7 +2,7 @@
 
 const crypto = require('node:crypto');
 const routes = {
-  deepseek: ['chat.deepseek.com', /^\/a\/chat\/[^/]+$|^\/chat\/[^/]+$/],
+  deepseek: ['chat.deepseek.com', /^\/(?:a\/)?chat\/(?:s\/)?[^/]+$/],
   gemini: ['aistudio.google.com', /^\/(?:u\/\d+\/)?prompts\/(?!new_chat$)[^/]+$/],
   chatgpt: ['chatgpt.com', /^\/(?:g\/[^/]+\/)?c\/[^/]+$/]
 };
@@ -19,6 +19,21 @@ function conversationPath(provider, value) {
   if (!Object.hasOwn(routes, provider) || remoteProvider(value) !== provider) return null;
   const pathname = new URL(value).pathname.replace(/\/$/, '');
   return routes[provider][1].test(pathname) ? pathname : null;
+}
+
+function conversationId(provider, value) {
+  return conversationPath(provider, value)?.split('/').pop() || null;
+}
+
+function sameConversation(provider, first, second) {
+  const id = conversationId(provider, first);
+  return id !== null && id === conversationId(provider, second);
+}
+
+function isNewPage(provider, value) {
+  if (remoteProvider(value) !== provider) return false;
+  const pathname = new URL(value).pathname;
+  return provider === 'gemini' ? /^\/(?:u\/\d+\/)?prompts\/new_chat\/?$/.test(pathname) : pathname === '/';
 }
 
 // Use first-party session data or account controls. Persist only the digest.
@@ -57,13 +72,13 @@ function diagnosisStatus(diag) {
 
 async function checkConversation(page, provider, target, diagnose) {
   if (!page || page.isClosed()) return 'disconnected';
-  const expected = conversationPath(provider, target);
+  const expected = conversationId(provider, target);
   if (!expected) return 'temporary';
   try {
     const response = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 20000 });
     const status = response?.status();
     if (status === 401 || /^(https:\/\/(accounts\.google\.com|auth\.openai\.com)\/)|\/sign_in\b|\/auth\/login\b/.test(page.url())) return 'sign_in';
-    if (conversationPath(provider, page.url()) === expected) {
+    if (sameConversation(provider, target, page.url())) {
       if (status === 404 || status === 410) return 'missing';
       if (status === 403) {
         // CDNs also serve 403 for regional restrictions and verification challenges.
@@ -73,20 +88,30 @@ async function checkConversation(page, provider, target, diagnose) {
     }
     if (status >= 400) return 'temporary';
     // SPA error banners and conversation turns arrive after the document shell.
-    const result = await page.waitForFunction(({ provider, expected }) => {
+    const result = await page.waitForFunction(({ host, route, expected, turns, composer }) => {
       const notice = Array.from(document.querySelectorAll('[role="alert"], [role="dialog"], [class*="error-page"], [class*="not-found"], mat-snack-bar-container, h1'))
         .filter(el => !el.closest('article, [data-message-author-role], ms-chat-turn, .ds-message'))
         .map(el => el.innerText).join(' ');
       if (/conversation not found|chat not found|session does not exist|conversation (?:was|has been) deleted|prompt not found/i.test(notice)) return 'missing';
       if (/access denied|do not have access|don.t have (?:access|permission)|permission denied|request access/i.test(notice)) return 'denied';
       if (/accounts\.google\.com|auth\.openai\.com|\/sign_in|\/auth\/login/.test(location.href)) return 'sign_in';
-      const turns = { deepseek: '.ds-message, .ds-markdown, [class*="chat-message"]', gemini: 'ms-chat-turn, ms-prompt-chunk', chatgpt: '[data-message-author-role]' };
-      return location.pathname.replace(/\/$/, '') === expected && document.querySelector(turns[provider]) ? 'ready' : false;
-    }, { provider, expected }, { timeout: 6000 }).then(handle => handle.jsonValue()).catch(() => null);
+      const pathname = location.pathname.replace(/\/$/, '');
+      return location.hostname === host && new RegExp(route).test(pathname)
+        && pathname.split('/').pop() === expected && document.querySelector(turns)
+        && document.querySelector(composer) ? 'ready' : false;
+    }, {
+      host: routes[provider][0], route: routes[provider][1].source, expected,
+      turns: {
+        deepseek: '.ds-message, .ds-user-message, .ds-markdown, [class*="chat-message"], [data-message-author-role]',
+        gemini: 'ms-chat-turn, ms-prompt-chunk, ms-user-message, ms-model-message',
+        chatgpt: '[data-message-author-role]'
+      }[provider],
+      composer: 'textarea, [contenteditable="true"]'
+    }, { timeout: 12000 }).then(handle => handle.jsonValue()).catch(() => null);
     if (result && result !== 'ready') return result;
     const auth = diagnosisStatus(await diagnose(page));
-    return auth === 'ready' && (!result || conversationPath(provider, page.url()) !== expected) ? 'temporary' : auth;
+    return auth === 'ready' && (!result || !sameConversation(provider, target, page.url())) ? 'temporary' : auth;
   } catch { return page.isClosed() ? 'disconnected' : 'temporary'; }
 }
 
-module.exports = { remoteProvider, conversationPath, checkConversation, diagnosisStatus, accountIdentity };
+module.exports = { remoteProvider, conversationPath, sameConversation, isNewPage, checkConversation, diagnosisStatus, accountIdentity };
