@@ -359,6 +359,13 @@ export const MessageList: React.FC<MessageListProps> = ({
                     {skillId && <SkillChip id={skillId} size="sm" lang={lang} />}
                     {cleanText && <span style={{ whiteSpace: 'pre-wrap', flex: 1, minWidth: 0, wordBreak: 'break-word', overflowWrap: 'anywhere' }}>{cleanText}</span>}
                   </div>
+                  {m.androidSubmission && m.androidSubmission !== 'observed' && (
+                    <div style={{ color: 'var(--text-dim)', fontSize: 12, marginTop: 4 }}>
+                      {m.androidSubmission === 'unknown'
+                        ? (isFa ? 'ارسال تأیید نشده است' : 'Submission unconfirmed')
+                        : (isFa ? 'ارسال نشده است' : 'Not sent')}
+                    </div>
+                  )}
                   {onReRunPrompt && (
                     <button
                       className="msg-rerun hover-bright"

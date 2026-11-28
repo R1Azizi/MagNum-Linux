@@ -1,8 +1,3 @@
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
-
 use magnum_core::{
     Action,
     workspace_agent::{self, FILE_TOOLS, WorkspaceAccess},
@@ -10,28 +5,33 @@ use magnum_core::{
 use serde_json::{Value, json};
 use tauri::{Runtime, State, ipc::Channel, plugin::PluginHandle};
 
-use crate::{document_workspace::DocumentWorkspace, lua_runner};
+use std::sync::{Arc, atomic::Ordering};
 
-#[derive(Clone)]
-struct Run {
-    id: String,
-    workspace: Arc<dyn WorkspaceAccess>,
-    cancelled: Arc<AtomicBool>,
-    dispatch: Arc<Mutex<()>>,
+use crate::{
+    document_workspace::DocumentWorkspace,
+    lease::{Key, Leases, now},
+    lua_runner,
+};
+
+pub fn key(params: &Value) -> Result<Key, String> {
+    let id = |name: &str| {
+        params[name]
+            .as_str()
+            .filter(|value| !value.is_empty() && value.len() <= 64)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("Android run requires {name}."))
+    };
+    Ok(Key {
+        owner: id("ownerId")?,
+        run: id("runId")?,
+    })
 }
 
-#[derive(Default)]
-pub struct AgentState(Mutex<Option<Run>>);
-
-fn current(state: &AgentState, id: &str) -> Result<Run, String> {
-    state
-        .0
-        .lock()
-        .map_err(|e| e.to_string())?
-        .as_ref()
-        .filter(|run| run.id == id)
-        .cloned()
-        .ok_or_else(|| "The Android run has ended.".into())
+pub fn status(leases: &Leases) -> Value {
+    match leases.status() {
+        Some((key, phase)) => json!({ "runId": key.run, "ownerId": key.owner, "phase": phase }),
+        None => json!({ "phase": "released" }),
+    }
 }
 
 #[tauri::command]
@@ -40,7 +40,7 @@ pub async fn android_agent<R: Runtime>(
     output: Channel<Value>,
     webview: tauri::Webview<R>,
     mobile: State<'_, PluginHandle<R>>,
-    state: State<'_, AgentState>,
+    state: State<'_, Leases>,
 ) -> Result<Value, String> {
     if webview.label() != "main" {
         return Err("Android agent tools are available from the main window.".into());
@@ -49,6 +49,7 @@ pub async fn android_agent<R: Runtime>(
     let workspace = || DocumentWorkspace {
         uri: field("path").to_owned(),
         mobile: mobile.inner().clone(),
+        guard: None,
     };
     match request.action.as_str() {
         "capabilities" => Ok(json!({
@@ -71,74 +72,81 @@ pub async fn android_agent<R: Runtime>(
             .await
             .map_err(|e| e.to_string())?
         }
+        "status" => Ok(status(&state)),
         "begin" => {
-            let id = field("runId");
-            if id.is_empty() {
-                return Err("A run ID is required.".into());
-            }
+            let deadline = request.params["deadline"].as_u64().unwrap_or_default();
             let workspace = workspace();
-            let _: Value = mobile
-                .run_mobile_plugin_async(
-                    "workspaceDocument",
-                    json!({ "operation": "check", "uri": workspace.uri }),
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut slot = state.0.lock().map_err(|e| e.to_string())?;
-            if slot.is_some() {
-                return Err("An Android workspace run is already active.".into());
-            }
-            *slot = Some(Run {
-                id: id.into(),
-                workspace: Arc::new(workspace),
-                cancelled: Arc::default(),
-                dispatch: Arc::default(),
-            });
-            Ok(json!({}))
-        }
-        "stop" => {
-            if let Ok(run) = current(&state, field("runId")) {
-                run.cancelled.store(true, Ordering::Relaxed);
-            }
-            Ok(json!({}))
-        }
-        "end" => {
-            let mut slot = state.0.lock().map_err(|e| e.to_string())?;
-            if slot.as_ref().is_some_and(|run| run.id == field("runId")) {
-                if let Some(run) = slot.take() {
-                    run.cancelled.store(true, Ordering::Relaxed);
+            let mut permit = state.begin(key(&request.params)?, workspace.uri.clone(), deadline)?;
+            tauri::async_runtime::spawn(async move {
+                if !workspace.uri.is_empty() {
+                    let _: Value = workspace.mobile.run_mobile_plugin_async(
+                        "workspaceDocument",
+                        json!({ "operation": "check", "uri": workspace.uri, "deadline": deadline }),
+                    ).await.map_err(|e| e.to_string())?;
                 }
-            }
-            Ok(json!({}))
-        }
-        "tool" => {
-            let run = current(&state, field("runId"))?;
-            let action: Action = serde_json::from_value(request.params["tool"].clone())
-                .map_err(|e| e.to_string())?;
-            tauri::async_runtime::spawn_blocking(move || {
-                let _guard = run
-                    .dispatch
-                    .try_lock()
-                    .map_err(|_| "An Android workspace tool is already running.")?;
-                if run.cancelled.load(Ordering::Relaxed) {
-                    return Err("The Android run was stopped.".into());
-                }
-                if action.action == lua_runner::COMMAND_TOOL.action {
-                    let command = action.params["command"]
-                        .as_str()
-                        .ok_or("command must be a string.")?;
-                    Ok(lua_runner::run(
-                        run.workspace,
-                        command,
-                        run.cancelled,
-                        output,
-                    ))
-                } else {
-                    workspace_agent::dispatch(run.workspace.as_ref(), action)
-                }
+                permit.finish_begin(deadline)?;
+                Ok(json!({ "phase": "active" }))
             })
             .await
             .map_err(|e| e.to_string())?
+        }
+        "stop" | "end" => {
+            let id = key(&request.params)?;
+            state.stop(&id, request.action == "end");
+            Ok(status(&state))
+        }
+        "tool" => {
+            let deadline = request.params["deadline"].as_u64().unwrap_or_default();
+            let id = key(&request.params)?;
+            let permit = state.admit(id.clone(), false, deadline)?;
+            let action: Action = serde_json::from_value(request.params["tool"].clone())
+                .map_err(|e| e.to_string())?;
+            let mut binding = request.params["binding"].clone();
+            if key(&binding)? != id {
+                return Err("The Android workspace tool has the wrong provider owner.".into());
+            }
+            binding["operation"] = json!("verify");
+            binding["deadline"] = json!(deadline);
+            let verified: Value = mobile
+                .run_mobile_plugin_async("provider", binding)
+                .await
+                .map_err(|e| e.to_string())?;
+            if verified["state"] != "verified" {
+                return Ok(
+                    json!({ "effect": "unsubmitted", "success": false, "error": "The original DeepSeek turn is no longer available." }),
+                );
+            }
+            let guard = crate::document_workspace::DispatchGuard {
+                cancelled: permit.cancelled.clone(),
+                deadline,
+                unknown: Arc::default(),
+            };
+            let workspace = DocumentWorkspace {
+                uri: permit.workspace.clone(),
+                mobile: mobile.inner().clone(),
+                guard: Some(guard.clone()),
+            };
+            if workspace.uri.is_empty() {
+                return Err("This Android run has no workspace.".into());
+            }
+            tauri::async_runtime::spawn_blocking(move || {
+                let _permit = permit;
+                if guard.cancelled.load(Ordering::Acquire) || now() >= deadline {
+                    return Ok(json!({ "effect": "unsubmitted", "success": false, "error": "Android tool dispatch stopped or expired." }));
+                }
+                let result = if action.action == lua_runner::COMMAND_TOOL.action {
+                    let command = action.params["command"].as_str().ok_or("command must be a string.")?;
+                    Ok(lua_runner::run(Arc::new(workspace), command, guard.cancelled, output))
+                } else {
+                    workspace_agent::dispatch(&workspace, action)
+                };
+                if guard.unknown.load(Ordering::Acquire) {
+                    return Ok(json!({ "effect": "unknown", "success": false, "error": "Android could not confirm a document write. Inspect the original workspace before retrying." }));
+                }
+                let mut result = result.unwrap_or_else(|error| json!({ "success": false, "error": error }));
+                result["effect"] = json!("observed");
+                Ok(result)
+            }).await.map_err(|e| e.to_string())?
         }
         _ => Err("Unknown Android agent operation.".into()),
     }

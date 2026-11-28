@@ -191,6 +191,15 @@ test('built compact Android UI recovers review across drawer, Settings, navigati
       }
     };
     let currentPath = '/';
+    const status = () => {
+      const runId = sessionStorage.getItem('nativeRun');
+      return runId ? { phase: 'active', runId, ownerId: sessionStorage.getItem('nativeOwner') } : { phase: 'released' };
+    };
+    const bound = (state, request) => ({
+      state, path: currentPath, viewId: 'view', documentId: 'document', turnId: request.turnId,
+      routeId: request.path === '/' && currentPath !== '/' ? '1' : request.routeId || '0',
+      adopted: request.path === '/' && currentPath !== '/', observed: state !== 'filled'
+    });
     let turn = 0;
     let callbackId = 0;
     window.__TAURI_INTERNALS__ = {
@@ -198,13 +207,23 @@ test('built compact Android UI recovers review across drawer, Settings, navigati
       invoke: async (command, { request, output } = {}) => {
         if (command === 'plugin:android-provider|provider') {
           switch (request.operation) {
+            case 'journal': {
+              const records = JSON.parse(sessionStorage.getItem('runJournal') || '{}');
+              if (request.action === 'list') return { records: Object.values(records) };
+              if ((records[request.runId]?.revision || 0) !== request.previousRevision) throw new Error('Wrong revision');
+              if (request.action === 'put') records[request.runId] = request.record;
+              else delete records[request.runId];
+              sessionStorage.setItem('runJournal', JSON.stringify(records));
+              return {};
+            }
             case 'navigate': currentPath = request.path; return;
-            case 'status': return { state: 'ready', path: currentPath === '/' ? undefined : currentPath };
+            case 'status': return bound('ready', request);
             case 'fill':
               if (!request.prompt.startsWith('TOOL RESULT')) turn = 0;
-              return { state: 'filled' };
-            case 'submit': currentPath = chat; turn++; return { state: 'submitted', path: chat };
-            case 'poll': return { state: 'reply', path: chat, text: JSON.stringify(turn === 1
+              return bound('filled', request);
+            case 'submit': if (currentPath === '/') currentPath = chat; turn++; return bound('clicked', request);
+            case 'verify': return bound('verified', request);
+            case 'poll': return { ...bound('reply', request), text: JSON.stringify(turn === 1
               ? window.proposePatch
                 ? { action: 'patch_file', params: { patches: [{ file: 'test.lua', search: 'return false', replace: 'return true' }] } }
                 : { action: 'execute_command', params: { command: 'lua test.lua' } }
@@ -216,22 +235,24 @@ test('built compact Android UI recovers review across drawer, Settings, navigati
             case 'capabilities': return { tools: [{ action: 'execute_command', description: 'Run Lua', args: '{}' }, { action: 'patch_file', args: '{}' }] };
             case 'pick_folder': return { path: window.pickOther ? other : folder };
             case 'inspect': return { name: request.path === folder ? 'fixture-project' : 'fixture-other', tree: [] };
+            case 'status': return status();
             case 'begin':
               if (sessionStorage.getItem('nativeRun')) throw new Error('Run slot still occupied');
               sessionStorage.setItem('nativeRun', request.runId);
+              sessionStorage.setItem('nativeOwner', request.ownerId);
               sessionStorage.setItem('nativeWorkspace', request.path);
               return {};
             case 'stop':
               return {};
             case 'end':
               if (sessionStorage.getItem('nativeRun') === request.runId) sessionStorage.removeItem('nativeRun');
-              return {};
+              return status();
             case 'tool':
               if (request.runId !== sessionStorage.getItem('nativeRun')) throw new Error('Wrong run');
               sessionStorage.setItem('toolWorkspace', sessionStorage.getItem('nativeWorkspace'));
               sessionStorage.setItem('toolCount', String(Number(sessionStorage.getItem('toolCount')) + 1));
               output.onmessage({ line: 'Android terminal output', isErr: false });
-              return { success: true, exitCode: 0, status: 'exited', output: 'Android terminal output' };
+              return { effect: 'observed', success: true, exitCode: 0, status: 'exited', output: 'Android terminal output' };
           }
         }
         if (command === 'set_app_theme') return;

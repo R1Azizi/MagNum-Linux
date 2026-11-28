@@ -67,14 +67,19 @@ export class LocalRunActivity {
   }
 
   completeAndroid(completion: AndroidRunCompletion) {
-    if (this.active?.runId !== completion.runId) {
-      const saved = this.runs.find(run => run.runId === completion.runId && run.outcome === 'interrupted');
-      if (!saved) return false;
-      Object.assign(saved, { outcome: completion.outcome, step: completion.message || '', endedAt: Date.now() });
-      this.save();
-      return true;
+    if (this.active?.runId === completion.runId) return this.end(completion.outcome, completion.message || '');
+    let saved = this.runs.find(run => run.runId === completion.runId);
+    const step = (completion.message || '').slice(0, 1000);
+    if (saved?.endedAt && saved.outcome === completion.outcome && saved.step === step) return false;
+    if (!saved) {
+      saved = { runId: completion.runId, sessionId: completion.sessionId, provider: 'deepseek',
+        workspace: completion.workspace.path, startedAt: Date.now(), endedAt: null, step: '',
+        outcome: null, events: [], hasEarlier: false };
+      this.runs = [saved, ...this.runs].slice(0, 25);
     }
-    return this.end(completion.outcome, completion.message || '');
+    Object.assign(saved, { outcome: completion.outcome, step, endedAt: Date.now() });
+    this.save();
+    return true;
   }
 
   end(outcome: NonNullable<RunActivity['outcome']>, step: string) {

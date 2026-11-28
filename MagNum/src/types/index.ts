@@ -27,6 +27,8 @@ export interface ChatMessage {
   files?: string[];
   file?: string;
   command?: string;
+  androidSubmission?: AndroidEffectOutcome;
+  androidContinuation?: unknown;
 }
 
 export interface FileNode {
@@ -93,11 +95,47 @@ export type AndroidReview = AndroidRunIdentity & AndroidReviewTarget & {
 
 export type AndroidReviewDecision = 'approved' | 'rejected' | 'stopped' | 'expired';
 
-export interface AndroidRunCompletion {
-  runId: string;
+export type AndroidEffectOutcome = 'unsubmitted' | 'observed' | 'unknown';
+
+export interface AndroidTurnBinding {
+  turnId: string;
+  viewId: string;
+  documentId: string;
+  routeId: string;
+  path: string;
+}
+
+export interface AndroidRunCheckpoint extends AndroidRunIdentity {
+  sessionId: string;
+  version: 1;
+  revision: number;
+  ownerId: string;
+  startedAt: number;
+  requestId: string;
+  prompt: string;
+  promptStatus: AndroidEffectOutcome;
+  conversationPath?: string;
+  turn?: AndroidTurnBinding;
+  providerPending: boolean;
+  effect?: {
+    kind: 'submit' | 'tool';
+    turnId: string;
+    outcome: AndroidEffectOutcome;
+    action?: string;
+    target?: string;
+    targets?: string[];
+    digest: string;
+  };
+  continuation?: unknown;
+  reviewPending?: boolean;
+  completion?: AndroidRunCompletion;
+}
+
+export interface AndroidRunCompletion extends AndroidRunIdentity {
   requestId?: string;
-  promptSent: boolean;
-  outcome: 'completed' | 'failed' | 'stopped';
+  promptStatus: AndroidEffectOutcome;
+  outcome: 'completed' | 'failed' | 'stopped' | 'interrupted';
+  stop: 'none' | 'requested' | 'confirmed';
   message?: string;
 }
 
@@ -109,6 +147,8 @@ export interface AndroidExecutionState {
   status: string;
   notice: string;
   completion: AndroidRunCompletion | null;
+  recovered?: AndroidRunCompletion[];
+  cleanupPending: boolean;
   openReview?: boolean;
 }
 

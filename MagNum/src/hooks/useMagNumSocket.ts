@@ -297,15 +297,14 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
         const copy = translations[langRef.current];
         switch (data.event) {
           case 'android_execution_state': {
-            const { revision, run, review, status, notice, completion, openReview } = data as AndroidExecutionState;
+            const { revision, run, review, status, notice, completion, recovered, openReview } = data as AndroidExecutionState;
             if (!isAndroid || revision < androidRevision) break;
             androidRevision = revision;
             if (run && localActivity.current?.reconcileAndroid(run, review, status)) {
               setInspectionRevision(value => value + 1);
             }
-            if (completion) {
-              if (localActivity.current?.completeAndroid(completion)) setInspectionRevision(value => value + 1);
-              if (!completion.promptSent) removeOptimisticPrompt(completion.requestId);
+            for (const item of [...(recovered ?? []), ...(completion ? [completion] : [])]) {
+              if (localActivity.current?.completeAndroid(item)) setInspectionRevision(value => value + 1);
             }
             if (!run && activeRun.current) setStreamingState(null);
             activeRun.current = run?.runId ?? null;

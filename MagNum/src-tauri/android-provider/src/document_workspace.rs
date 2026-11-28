@@ -1,4 +1,10 @@
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use magnum_core::workspace_agent::{TextWindow, WindowRequest, WorkspaceAccess};
 use magnum_fs::text_window::bounded_path;
@@ -6,9 +12,17 @@ use magnum_fs::{exact_patch, workspace::FileNode};
 use serde_json::{Value, json};
 use tauri::{Runtime, plugin::PluginHandle};
 
+#[derive(Clone)]
+pub struct DispatchGuard {
+    pub cancelled: Arc<AtomicBool>,
+    pub deadline: u64,
+    pub unknown: Arc<AtomicBool>,
+}
+
 pub struct DocumentWorkspace<R: Runtime> {
     pub uri: String,
     pub mobile: PluginHandle<R>,
+    pub guard: Option<DispatchGuard>,
 }
 
 impl<R: Runtime> DocumentWorkspace<R> {
@@ -18,12 +32,29 @@ impl<R: Runtime> DocumentWorkspace<R> {
     }
 
     fn call(&self, operation: &str, path: &str, mut args: Value) -> Result<Value, String> {
+        if let Some(guard) = &self.guard {
+            if guard.cancelled.load(Ordering::Acquire) || crate::lease::now() >= guard.deadline {
+                return Err("The Android workspace operation stopped or expired.".into());
+            }
+            args["deadline"] = guard.deadline.into();
+        }
         args["operation"] = operation.into();
         args["uri"] = self.uri.as_str().into();
         args["path"] = path.into();
-        self.mobile
+        let value = self
+            .mobile
             .run_mobile_plugin("workspaceDocument", args)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string());
+        if matches!(operation, "create" | "replace") && value.is_err() {
+            if let Some(guard) = &self.guard {
+                guard.unknown.store(true, Ordering::Release);
+            }
+        }
+        let value: Value = value?;
+        if value["notStarted"] == true {
+            return Err("The queued Android workspace operation expired before starting.".into());
+        }
+        Ok(value)
     }
 }
 
@@ -69,6 +100,13 @@ impl<R: Runtime> WorkspaceAccess for DocumentWorkspace<R> {
         let mut seen = HashSet::new();
         let mut details = Vec::new();
         for patch in patches {
+            if self
+                .guard
+                .as_ref()
+                .is_some_and(|guard| guard.unknown.load(Ordering::Acquire))
+            {
+                break;
+            }
             // The dispatcher validates the fields before calling this method.
             let file = patch["file"].as_str().unwrap();
             let search = patch["search"].as_str().unwrap();

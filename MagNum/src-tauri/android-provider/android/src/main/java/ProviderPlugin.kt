@@ -33,6 +33,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.json.JSONObject
+import java.util.UUID
 import java.util.concurrent.Executors
 
 private const val origin = "https://chat.deepseek.com"
@@ -52,6 +53,9 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
     private var openBrowser: Button? = null
     private var pageError: String? = null
     private var loading = true
+    private var generation = UUID.randomUUID().toString()
+    private val evaluations = mutableMapOf<Invoke, WebView>()
+    private val journal = RunJournal(activity.applicationContext)
 
     override fun load(webView: WebView) {
         val topMargin = (webView.layoutParams as ViewGroup.MarginLayoutParams).topMargin
@@ -118,6 +122,8 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
                 }
 
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    if (browser !== view) return
+                    generation = UUID.randomUUID().toString()
                     val uri = Uri.parse(url)
                     if (!trusted(uri)) {
                         view.stopLoading()
@@ -131,7 +137,7 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
-                    if (view.url == url) loading = false
+                    if (browser === view && view.url == url) loading = false
                     CookieManager.getInstance().flush()
                 }
 
@@ -145,7 +151,7 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
                 }
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    releaseView()
+                    if (browser === view) releaseView()
                     return true
                 }
             }
@@ -155,6 +161,7 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun navigate(view: WebView, path: String) {
+        generation = UUID.randomUUID().toString()
         pageError = null
         loading = true
         view.loadUrl(origin + path)
@@ -211,6 +218,10 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
         dialog?.dismiss()
         (view?.parent as? ViewGroup)?.removeView(view)
         view?.destroy()
+        evaluations.filterValues { it === view }.keys.forEach {
+            evaluations.remove(it)
+            it.resolve(JSObject().put("state", "uncertain"))
+        }
         (background?.parent as? ViewGroup)?.removeView(background)
         background = null
     }
@@ -229,22 +240,40 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(JSObject().put("state", "loading"))
             return
         }
-        var timedOut = false
-        val fallback = Runnable {
-            timedOut = true
-            invoke.resolve(JSObject().put("state", "unavailable").put("detail", "DeepSeek’s page did not respond."))
+        val requestedGeneration = generation
+        val bound = operation != "status"
+        if (bound && (args.optString("viewId") != generation ||
+                args.optLong("deadline") <= System.currentTimeMillis())) {
+            invoke.resolve(JSObject().put("state", "superseded"))
+            return
         }
-        handler.postDelayed(fallback, 5000)
+        evaluations[invoke] = view
+        val fallback = Runnable {
+            if (evaluations.remove(invoke) != null) invoke.resolve(JSObject().put("state", "unavailable"))
+        }
+        // A mutating evaluation owns its Rust permit through the callback or WebView destruction.
+        // The TypeScript deadline bounds the owner’s wait. The driver deadline guards a queued click.
+        if (!bound) handler.postDelayed(fallback, 5000)
         view.evaluateJavascript("($driver)(${JSONObject.quote(operation)}, $args)") { value ->
-            if (timedOut) return@evaluateJavascript
+            if (evaluations.remove(invoke) == null) return@evaluateJavascript
             handler.removeCallbacks(fallback)
             val result = runCatching { JSObject(value) }.getOrNull()
-            if (result == null) {
-                invoke.resolve(JSObject().put("state", "unavailable").put("detail", "DeepSeek’s page did not respond."))
+            if (browser !== view || generation != requestedGeneration || result == null) {
+                invoke.resolve(JSObject().put("state", "uncertain"))
                 return@evaluateJavascript
             }
+            result.put("viewId", requestedGeneration)
             if (operation == "status") result.put("presented", dialog != null)
             invoke.resolve(result)
+        }
+    }
+
+    @Command
+    fun runJournal(invoke: Invoke) {
+        journalExecutor.execute {
+            runCatching { journal.perform(invoke.getArgs()) }
+                .onSuccess { invoke.resolve(it) }
+                .onFailure { invoke.reject(it.message ?: "Android could not commit the run checkpoint.") }
         }
     }
 
@@ -281,7 +310,12 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
-    fun workspaceDocument(invoke: Invoke) = workspaceOperation(invoke) { workspaces.perform(invoke.getArgs()) }
+    fun workspaceDocument(invoke: Invoke) = workspaceOperation(invoke) {
+        val args = invoke.getArgs()
+        val deadline = args.optLong("deadline", Long.MAX_VALUE)
+        if (System.currentTimeMillis() >= deadline) JSObject().put("notStarted", true)
+        else workspaces.perform(args)
+    }
 
     private fun workspaceOperation(invoke: Invoke, operation: () -> JSObject) {
         workspaceExecutor.execute {
@@ -292,6 +326,7 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     companion object {
+        private val journalExecutor = Executors.newSingleThreadExecutor()
         private val workspaceExecutor = Executors.newSingleThreadExecutor()
     }
 
@@ -300,7 +335,12 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.getArgs()
         val operation = args.optString("operation")
         activity.runOnUiThread {
-            val view = view()
+            val bound = operation in setOf("fill", "submit", "poll", "verify", "stop", "stop_status")
+            val view = if (bound) browser else view()
+            if (view == null) {
+                invoke.resolve(JSObject().put("state", "superseded"))
+                return@runOnUiThread
+            }
             when (operation) {
                 "show" -> { show(view, args.optString("signIn") == "true"); invoke.resolve() }
                 "hide" -> { dialog?.dismiss(); invoke.resolve() }
@@ -313,16 +353,7 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
                         invoke.resolve()
                     }
                 }
-                "status", "fill", "submit", "poll", "stop" -> {
-                    val input = JSONObject()
-                    if (operation == "fill") {
-                        input.put("prompt", args.optString("prompt"))
-                        input.put("path", args.optString("path"))
-                        if (args.has("deepThink")) input.put("deepThink", args.optBoolean("deepThink"))
-                        input.put("confirmThinking", args.optBoolean("confirmThinking"))
-                    }
-                    evaluate(view, operation, input, invoke)
-                }
+                "status", "fill", "submit", "poll", "verify", "stop", "stop_status" -> evaluate(view, operation, args, invoke)
                 else -> invoke.reject("Unknown DeepSeek browser operation.")
             }
         }

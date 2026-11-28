@@ -4,6 +4,27 @@ const { join } = require('node:path');
 const test = require('node:test');
 const { chromium } = require('../src-tauri/resources/backend/node_modules/playwright');
 
+const providerIdentity = { viewId: 'view', documentId: 'document' };
+const providerState = (state, path, request = {}, fields = {}) => ({
+  state, path, ...providerIdentity, turnId: request.turnId,
+  routeId: request.path === '/' && path !== '/' ? '1' : request.routeId || '0',
+  observed: ['clicked', 'reply', 'verified', 'idle'].includes(state),
+  adopted: request.path === '/' && path !== '/', ...fields
+});
+
+function journalFixture() {
+  const records = new Map();
+  return request => {
+    const record = records.get(request.runId);
+    if (request.action === 'list') return { records: [...records.values()] };
+    assert.equal(record?.revision || 0, request.previousRevision);
+    if (request.action === 'put') records.set(request.runId, structuredClone(request.record));
+    else if (request.action === 'remove') records.delete(request.runId);
+    else assert.fail(request.action);
+    return {};
+  };
+}
+
 test('Android DeepSeek driver requires sign-in and sets DeepThink and reads only the new reply', async t => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium',
@@ -47,22 +68,26 @@ test('Android DeepSeek driver requires sign-in and sets DeepThink and reads only
   const source = await readFile(join(__dirname, '../src-tauri/android-provider/android/src/main/assets/magnum-deepseek.js'), 'utf8');
   const call = (operation, args = {}) => provider.evaluate(`(${source})(${JSON.stringify(operation)}, ${JSON.stringify(args)})`);
 
-  assert.equal((await call('status')).state, 'sign_in');
-  assert.equal((await call('fill', { prompt: 'hello', path: '/a/chat/s/example' })).state, 'sign_in');
+  const signedOut = await call('status');
+  assert.equal(signedOut.state, 'sign_in');
+  assert.equal((await call('fill', { ...signedOut, prompt: 'hello', deadline: Date.now() + 10_000 })).state, 'sign_in');
   assert.equal(await provider.locator('textarea').inputValue(), '');
 
   await provider.evaluate(() => localStorage.setItem('userToken', 'fixture'));
-  assert.equal((await call('status')).state, 'ready');
-  assert.equal((await call('fill', { prompt: 'hello', path: '/' })).state, 'unavailable');
-  const fill = { prompt: 'hello', path: '/a/chat/s/example', deepThink: true };
+  const status = await call('status');
+  assert.equal(status.state, 'ready');
+  const binding = { documentId: status.documentId, routeId: status.routeId, path: status.path,
+    ownerId: 'owner', runId: 'run', turnId: 'first', deadline: Date.now() + 30_000 };
+  assert.equal((await call('fill', { ...binding, prompt: 'hello', path: '/' })).state, 'superseded');
+  const fill = { ...binding, prompt: 'hello', deepThink: true };
   assert.equal((await call('fill', fill)).state, 'checking_thinking');
   assert.equal(await provider.locator('textarea').inputValue(), '');
   assert.equal((await call('fill', { ...fill, confirmThinking: true })).state, 'filled');
   assert.equal(await provider.locator('.ds-toggle-button--selected').count(), 1);
-  assert.equal((await call('submit')).state, 'submitted');
-  assert.equal((await call('submit')).state, 'unavailable');
+  assert.equal((await call('submit', binding)).state, 'clicked');
+  assert.equal((await call('submit', binding)).state, 'superseded');
   assert.equal(await provider.evaluate(() => window.clicks), 1);
-  assert.equal((await call('poll')).state, 'waiting');
+  assert.equal((await call('poll', binding)).state, 'waiting');
 
   await provider.locator('main').evaluate(el => {
     const reply = document.createElement('div');
@@ -73,14 +98,19 @@ test('Android DeepSeek driver requires sign-in and sets DeepThink and reads only
     stop.disabled = false;
     stop.setAttribute('aria-label', 'Stop generating');
   });
-  assert.deepEqual(await call('poll'), {
-    state: 'reply', path: '/a/chat/s/example', text: 'Hello from the new turn', busy: true
-  });
+  const reply = await call('poll', binding);
+  assert.equal(reply.state, 'reply');
+  assert.equal(reply.text, 'Hello from the new turn');
+  assert.equal(reply.busy, true);
+  assert.equal(reply.observed, true);
   await provider.locator('button').evaluate(el => { el.disabled = true; });
-  assert.equal((await call('poll')).busy, false);
-  assert.equal((await call('fill', { ...fill, deepThink: false })).state, 'checking_thinking');
-  assert.equal((await call('fill', { ...fill, deepThink: false, confirmThinking: true })).state, 'filled');
+  assert.equal((await call('poll', binding)).busy, false);
+  const second = { ...fill, turnId: 'second', previousTurnId: 'first', deepThink: false };
+  assert.equal((await call('fill', second)).state, 'checking_thinking');
+  assert.equal((await call('fill', { ...second, confirmThinking: true })).state, 'filled');
   assert.equal(await provider.locator('.ds-toggle-button--selected').count(), 0);
+  assert.equal((await call('submit', binding)).state, 'superseded');
+
 });
 
 test('Android chat restores sign-in flow and keeps a reviewed agent run in its original workspace', async () => {
@@ -97,7 +127,8 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
     { action: 'execute_command', description: 'Run Lua.', args: '{"command":"lua tests/test.lua"}' },
   ];
   let agentTurn = -1;
-  let nativeRun;
+  let nativeRun, nativeOwner;
+  const journal = journalFixture();
   let picked = project;
   const folders = new Map([[project, 'project'], [other, 'other']]);
   const granted = new Set();
@@ -126,30 +157,34 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
             assert.ok(granted.has(request.path));
             return { tree: [], name: folders.get(request.path) };
           }
+          if (request.action === 'status') return nativeRun ? { phase: 'active', runId: nativeRun, ownerId: nativeOwner } : { phase: 'released' };
           if (request.action === 'begin') {
-            assert.equal(request.path, project);
+            assert.ok([project, ''].includes(request.path));
+            nativeOwner = request.ownerId;
             nativeRun = request.runId;
             return {};
           }
           assert.equal(request.runId, nativeRun);
-          if (['stop', 'end'].includes(request.action)) return {};
+          if (request.action === 'end') { nativeRun = undefined; return { phase: 'released' }; }
+          if (request.action === 'stop') return { phase: 'stop_requested' };
           assert.equal(request.action, 'tool');
           const { action, ...params } = request.tool;
           seenTools.push(action);
-          if (action === 'read_files') return { files: [{ file: 'src/math.lua', content: '1: return a - b' }] };
+          if (action === 'read_files') return { effect: 'observed', files: [{ file: 'src/math.lua', content: '1: return a - b' }] };
           if (action === 'patch_file') {
             assert.deepEqual(params.patches[0], { file: 'src/math.lua', search: 'a - b', replace: 'a + b' });
-            return { success: true, details: [{ file: 'src/math.lua', success: true, edit: { search: 'a - b', replace: 'a + b' } }] };
+            return { effect: 'observed', success: true, details: [{ file: 'src/math.lua', success: true, edit: { search: 'a - b', replace: 'a + b' } }] };
           }
           if (action === 'execute_command') {
             output.onmessage({ line: 'PASS: addition', isErr: false });
-            return { success: true, status: 'exited', exitCode: 0, output: 'PASS: addition' };
+            return { effect: 'observed', success: true, status: 'exited', exitCode: 0, output: 'PASS: addition' };
           }
           assert.fail('Unexpected Android agent tool');
         }
         assert.equal(command, 'plugin:android-provider|provider');
         operations.push(request.operation);
         switch (request.operation) {
+          case 'journal': return journal(request);
           case 'navigate':
             location = request.path;
             return null;
@@ -159,7 +194,7 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
             return null;
           case 'status':
             return signedIn
-              ? { state: 'ready', path: location === '/' ? undefined : location }
+              ? providerState('ready', location)
               : { state: 'sign_in' };
           case 'fill':
             if (location === '/') {
@@ -181,10 +216,11 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
               assert.equal(request.path, path);
               assert.equal(request.deepThink, false);
             }
-            return { state: 'filled' };
+            return providerState('filled', location, request);
           case 'submit':
             location = path;
-            return { state: 'submitted' };
+            return providerState('clicked', path, request);
+          case 'verify': return providerState('verified', location, request);
           case 'poll': {
             const decision = [
               { action: 'read_files', params: { files: ['src/math.lua'] } },
@@ -194,7 +230,7 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
             ][agentTurn];
             const text = decision ? JSON.stringify(decision) : 'Hello from DeepSeek';
             const code = agentTurn === 3 ? text : undefined;
-            return { state: 'reply', path, text: code ? `json\nCopy\n${code}` : text, code };
+            return providerState('reply', path, request, { text: code ? `json\nCopy\n${code}` : text, code });
           }
           default:
             throw new Error('Unexpected browser operation');
@@ -299,7 +335,9 @@ test('Android approval identities, resync, expiry, cancellation and cleanup are 
   const patch = { action: 'patch_file', params: { patches: edits } };
   const finish = { action: 'finish', params: { summary: 'Finished' } };
   const nativeTools = [], ended = [];
-  let turns = [], submitted = 0, currentPath = '/', nativeRun = 'lost-owner';
+  const journal = journalFixture();
+  let turns = [], submitted = 0, currentPath = '/', nativeRun = 'lost-owner', nativeOwner = 'old-owner';
+  let verifyBlocked = false;
   let releaseEnd;
   let holdEnd = false;
   Object.defineProperty(globalThis, 'localStorage', {
@@ -315,21 +353,25 @@ test('Android approval identities, resync, expiry, cancellation and cleanup are 
     invoke: async (channel, { request }) => {
       if (channel === 'plugin:android-provider|provider') {
         switch (request.operation) {
+          case 'journal': return journal(request);
           case 'navigate': currentPath = request.path; return;
-          case 'status': return { state: 'ready', path: currentPath === '/' ? undefined : currentPath };
-          case 'fill': return { state: 'filled' };
-          case 'submit': currentPath = chat; submitted++; return { state: 'submitted', path: chat };
-          case 'poll': return { state: 'reply', path: chat, text: JSON.stringify(turns[submitted - 1]) };
+          case 'status': return providerState('ready', currentPath);
+          case 'fill': return providerState('filled', currentPath, request);
+          case 'submit': currentPath = chat; submitted++; return providerState('clicked', chat, request);
+          case 'verify': return providerState(verifyBlocked ? 'superseded' : 'verified', currentPath, request);
+          case 'poll': return providerState('reply', chat, request, { text: JSON.stringify(turns[submitted - 1]) });
           default: assert.fail(request.operation);
         }
       }
       switch (request.action) {
         case 'capabilities': return { tools: [patch, command] };
+        case 'status': return nativeRun ? { phase: 'active', runId: nativeRun, ownerId: nativeOwner } : { phase: 'released' };
         case 'inspect': return { name: 'review', tree: [] };
         case 'begin':
           assert.equal(request.path, folder);
           assert.equal(nativeRun, undefined);
           nativeRun = request.runId;
+          nativeOwner = request.ownerId;
           return {};
         case 'stop': assert.equal(request.runId, nativeRun); return {};
         case 'end':
@@ -337,11 +379,11 @@ test('Android approval identities, resync, expiry, cancellation and cleanup are 
           if (holdEnd) await new Promise(resolve => { releaseEnd = resolve; });
           ended.push(request.runId);
           nativeRun = undefined;
-          return {};
+          return { phase: 'released' };
         case 'tool':
           assert.equal(request.runId, nativeRun);
           nativeTools.push(request.tool);
-          return { success: false, status: 'failed', error: 'Native tool failed after valid approval' };
+          return { effect: 'observed', success: false, status: 'failed', error: 'Native tool failed after valid approval' };
         default: assert.fail(request.action);
       }
     }
@@ -379,6 +421,7 @@ test('Android approval identities, resync, expiry, cancellation and cleanup are 
     assert.fail('Timed out waiting for Android approval protocol');
   };
   const start = async (...replyTurns) => {
+    await until(() => events.findLast(e => e.event === 'android_provider_status')?.status === 'ready');
     submitted = 0;
     turns = replyTurns;
     send({ action: 'send_prompt', prompt: 'Exercise review', sessionId: state().run?.sessionId || currentSessionId() });
@@ -440,7 +483,7 @@ test('Android approval identities, resync, expiry, cancellation and cleanup are 
     assert.equal(ended.filter(id => id === runId).length, 1);
   }
 
-  for (const mode of ['stop-first', 'approve-then-stop', 'expired-resume', 'expired-click', 'expiry-timer', 'invalid-owner']) {
+  for (const mode of ['stop-first', 'approve-then-stop', 'expired-resume', 'expired-click', 'expiry-timer', 'wrong-path-review']) {
     holdEnd = true;
     const before = nativeTools.length;
     const runId = await start(command, finish);
@@ -455,10 +498,9 @@ test('Android approval identities, resync, expiry, cancellation and cleanup are 
       assert.match(state().notice, /approval expired/);
     } else if (mode === 'expiry-timer') {
       t.mock.timers.tick(300_000);
-    } else if (mode === 'invalid-owner') {
-      saved.delete(ownerKey);
+    } else if (mode === 'wrong-path-review') {
+      verifyBlocked = true;
       sendDecision(review);
-      assert.match(state().notice, /could not confirm approval ownership/);
     } else {
       if (mode === 'approve-then-stop') sendDecision(review);
       send({ action: 'stop_task', runId });
@@ -472,15 +514,331 @@ test('Android approval identities, resync, expiry, cancellation and cleanup are 
     assert.equal(state().run.runId, runId);
     assert.equal(final(runId).length, 0);
     assert.equal(nativeTools.length, before);
-    const expected = mode === 'approve-then-stop' ? 'approved' : mode.includes('expir') ? 'expired' : 'stopped';
+    const expected = mode.includes('expir') ? 'expired' : 'stopped';
     assert.deepEqual(settled(review.proposalId), [expected]);
     holdEnd = false;
+    verifyBlocked = false;
     releaseEnd();
     releaseEnd = undefined;
     await until(() => final(runId).length);
     assert.equal(final(runId).length, 1);
-    assert.equal(final(runId)[0].outcome, expected === 'expired' ? 'failed' : 'stopped');
+    assert.equal(final(runId)[0].outcome, expected === 'expired' || mode === 'wrong-path-review' ? 'failed' : 'stopped');
     assert.equal(state().run, null);
     assert.equal(saved.has(ownerKey), false);
+  }
+});
+test('actual Android driver rejects same-document path drift and binds a single new-chat transition', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('https://chat.deepseek.com/**', route => route.fulfill({
+    contentType: 'text/html',
+    body: `<!doctype html><main></main>
+      <div><textarea id="chat-input"></textarea>
+      <button aria-label="Send" disabled>Send</button><button aria-label="Stop generating" hidden>Stop</button></div>
+      <script>
+        localStorage.setItem('userToken', 'fixture');
+        window.sent = window.stops = 0;
+        const main = document.querySelector('main');
+        const composer = document.querySelector('textarea');
+        const send = document.querySelector('[aria-label=Send]');
+        const stop = document.querySelector('[aria-label="Stop generating"]');
+        window.appendMessage = (role, text) => {
+          const node = document.createElement('div');
+          node.setAttribute('data-message-author-role', role);
+          node.textContent = text;
+          main.append(node);
+        };
+        composer.oninput = () => { send.disabled = !composer.value; };
+        send.onclick = () => {
+          window.sent++;
+          window.appendMessage('user', composer.value);
+          composer.value = '';
+          send.disabled = true;
+          stop.hidden = false;
+        };
+        stop.onclick = () => { window.stops++; stop.hidden = true; };
+      </script>`
+  }));
+  const source = await readFile(join(__dirname, '../src-tauri/android-provider/android/src/main/assets/magnum-deepseek.js'), 'utf8');
+  const call = (operation, args = {}) => page.evaluate(`(${source})(${JSON.stringify(operation)}, ${JSON.stringify(args)})`);
+  const binding = async turnId => {
+    const { documentId, routeId, path } = await call('status');
+    return { documentId, routeId, path, turnId, ownerId: 'owner', runId: 'run', deadline: Date.now() + 30_000 };
+  };
+  const a = '/a/chat/s/a', b = '/a/chat/s/b';
+  await page.goto('https://chat.deepseek.com' + a);
+  const original = await binding('original');
+  assert.equal((await call('fill', { ...original, prompt: 'Question A' })).state, 'filled');
+  assert.equal((await call('submit', original)).observed, true);
+  await page.evaluate(path => {
+    history.pushState({}, '', path);
+    document.querySelector('main').replaceChildren();
+    window.appendMessage('user', 'Question B');
+    window.appendMessage('assistant', '{"action":"create_file","params":{"file":"wrong.txt","content":"B"}}');
+  }, b);
+  assert.equal((await call('poll', original)).state, 'superseded');
+  assert.equal((await call('verify', original)).state, 'superseded');
+  assert.equal((await call('stop', original)).state, 'superseded');
+  assert.equal((await call('fill', { ...original, prompt: 'wrong' })).state, 'superseded');
+  assert.equal(await page.evaluate(() => window.stops), 0);
+
+  await page.evaluate(path => history.replaceState({}, '', path), a);
+  assert.equal((await call('submit', original)).state, 'superseded');
+  assert.equal((await call('poll', original)).state, 'superseded');
+  assert.equal((await call('stop', original)).state, 'superseded');
+
+  await page.goto('https://chat.deepseek.com/');
+  const fresh = await binding('new-turn');
+  assert.equal((await call('fill', { ...fresh, prompt: 'New chat' })).state, 'filled');
+  const click = await call('submit', fresh);
+  assert.equal(click.observed, true);
+  assert.equal(click.adopted, false);
+  await page.evaluate(path => {
+    history.pushState({}, '', path);
+    window.appendMessage('assistant', 'The new reply');
+  }, a);
+  const reply = await call('poll', fresh);
+  assert.equal(reply.path, a);
+  assert.equal(reply.adopted, true);
+  assert.equal(reply.text, 'The new reply');
+  const adopted = { ...fresh, path: a, routeId: reply.routeId };
+  assert.equal((await call('stop', adopted)).state, 'stop_requested');
+  assert.equal((await call('stop_status', adopted)).state, 'idle');
+  assert.equal(await page.evaluate(() => window.stops), 1);
+  await page.evaluate(path => history.pushState({}, '', path), b);
+  assert.equal((await call('poll', adopted)).state, 'superseded');
+  assert.equal((await call('stop', adopted)).state, 'superseded');
+  await page.reload();
+  assert.equal((await call('poll', adopted)).state, 'superseded');
+  assert.equal(await page.evaluate(() => window.sent + window.stops), 0);
+});
+
+test('Android IPC preserves effect checkpoints across lost and late replies, Stop races and owner reload', async t => {
+  const { setImmediate: flush } = require('node:timers/promises');
+  const { AndroidProviderTransport } = await import('../src/hooks/androidProviderTransport.ts');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 2_000_000 });
+  const path = '/a/chat/s/original';
+  const otherPath = '/a/chat/s/unrelated';
+  const folder = 'content://fixture/saf';
+  const sessionId = 'saved-session';
+  const storeKey = 'magnum_android_deepseek_sessions_v1';
+  const fixture = (mode, quota = false) => {
+    const saved = new Map([
+      ['magnum_last_chat_deepseek', sessionId], ['magnum_android_workspace', folder],
+      [storeKey, JSON.stringify([{ id: sessionId, title: 'Original', path, provider: 'deepseek', messages: [] }])]
+    ]);
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+      getItem: key => saved.get(key) ?? null,
+      setItem: (key, value) => {
+        if (key === storeKey && quota) throw new Error('QuotaExceededError');
+        saved.set(key, value);
+      },
+      removeItem: key => saved.delete(key)
+    } });
+    const gate = () => Promise.withResolvers();
+    const begin = gate(), submit = gate(), poll = gate(), tool = gate();
+    const journal = journalFixture();
+    const calls = [];
+    let lease, busy = false, submits = 0;
+    const status = () => lease ? { ...lease } : { phase: 'released' };
+    const release = () => {
+      busy = false;
+      if (lease?.phase === 'settling') lease = undefined;
+    };
+    const match = request => lease?.runId === request.runId && lease.ownerId === request.ownerId;
+    const agent = async request => {
+      switch (request.action) {
+        case 'status': return status();
+        case 'capabilities': return { tools: [{ action: 'create_file' }, { action: 'read_files' }] };
+        case 'inspect': return { tree: [], name: 'SAF' };
+        case 'begin':
+          if (lease) throw new Error('Native lease is occupied');
+          lease = { phase: 'active', runId: request.runId, ownerId: request.ownerId };
+          if (mode === 'late-begin') {
+            busy = true;
+            await begin.promise;
+            release();
+          }
+          return status();
+        case 'stop':
+        case 'end':
+          if (match(request)) {
+            if (request.action === 'stop') {
+              if (lease.phase !== 'settling') lease.phase = 'stop_requested';
+            } else if (busy) lease.phase = 'settling';
+            else lease = undefined;
+          }
+          return status();
+        case 'tool':
+          assert.ok(match(request));
+          if (mode === 'lost-tool') throw new Error('Native mutation reply lost after write');
+          if (mode === 'stuck-tool') {
+            busy = true;
+            await tool.promise;
+            release();
+            return { effect: 'observed', success: true };
+          }
+          if (mode === 'oversize') return {
+            effect: 'observed', files: [{ file: 'wide.txt', content: 'x'.repeat(66_000), stop: 'outputLimit', nextLine: 8, nextColumn: 24 }]
+          };
+          return { effect: 'observed', success: true };
+        default: assert.fail(request.action);
+      }
+    };
+    globalThis.window = { __TAURI_INTERNALS__: {
+      transformCallback: () => 1,
+      invoke: async (channel, { request }) => {
+        calls.push(request);
+        if (channel.endsWith('|android_agent')) return agent(request);
+        switch (request.operation) {
+          case 'journal':
+            if (mode === 'journal-failed' && request.action === 'put' && request.record.effect?.outcome === 'unknown') {
+              throw new Error('Failed to commit before dispatch');
+            }
+            return journal(request);
+          case 'navigate': return;
+          case 'status': return providerState('ready', path);
+          case 'fill': return providerState('filled', path, request);
+          case 'submit':
+            submits++;
+            if (mode === 'lost-submit' || (mode === 'lost-followup' && submits === 2)) {
+              throw new Error('Provider reply lost after click');
+            }
+            if (mode === 'late-submit') return submit.promise;
+            return providerState('clicked', path, request);
+          case 'poll':
+            if (mode === 'late-poll') return poll.promise;
+            return providerState('reply', mode === 'drift' ? otherPath : path, request, {
+              text: JSON.stringify(mode === 'oversize' ? { action: 'read_files', params: { files: ['wide.txt'] } } :
+                { action: 'create_file', params: { file: 'test.txt', content: 'fixture' } })
+            });
+          case 'verify': return providerState('verified', path, request);
+          case 'stop':
+            // An unconfirmed or wrong-page Stop must never become a confirmed cancellation.
+            return providerState('superseded', mode === 'drift' ? otherPath : path, request);
+          default: assert.fail(request.operation);
+        }
+      }
+    } };
+    const sockets = [];
+    const open = () => {
+      const socket = new AndroidProviderTransport(), events = [];
+      socket.onmessage = event => events.push(JSON.parse(event.data));
+      const client = {
+        socket, events,
+        send: action => socket.send(JSON.stringify(action)),
+        find: event => events.findLast(value => value.event === event),
+        run: () => client.send({ action: 'send_prompt', requestId: 'request', sessionId, prompt: 'Keep this prompt', autoApplyPatch: true })
+      };
+      sockets.push(client);
+      return client;
+    };
+    return { begin, submit, poll, tool, open, calls, saved, status, sockets, journal, agent };
+  };
+  const until = async condition => {
+    for (let remaining = 80; remaining > 0; remaining--) {
+      await flush();
+      if (condition()) return;
+      t.mock.timers.tick(250);
+    }
+    assert.fail('IPC state did not settle');
+  };
+  const operation = (env, name) => env.calls.findLast(request => request.operation === name || request.action === name);
+  const count = (env, name) => env.calls.filter(request => request.operation === name || request.action === name).length;
+  const ready = client => until(() => client.find('android_provider_status')?.status === 'ready' &&
+    client.find('workspace_loaded')?.path === folder);
+  const close = env => env.sockets.forEach(client => client.socket.close());
+  t.after(() => {
+    delete globalThis.localStorage;
+    delete globalThis.window;
+  });
+  for (const mode of ['journal-failed', 'lost-submit', 'late-submit', 'lost-followup', 'lost-tool', 'late-poll', 'drift', 'oversize']) {
+    const env = fixture(mode, mode === 'lost-submit');
+    const client = env.open();
+    await ready(client);
+    client.run();
+    if (mode === 'late-submit' || mode === 'late-poll') {
+      const name = mode === 'late-submit' ? 'submit' : 'poll';
+      await until(() => operation(env, name));
+      const request = operation(env, name);
+      t.mock.timers.setTime(request.deadline + 1);
+      client.send({ action: 'get_android_execution_state' });
+      env[name].resolve(providerState(mode === 'late-submit' ? 'clicked' : 'reply', path, request, {
+        text: '{"action":"create_file","params":{"file":"late.txt","content":"late"}}'
+      }));
+    }
+    await until(() => client.find('task_finished'));
+    const finish = client.find('task_finished');
+    const expectedPrompt = mode === 'journal-failed' ? 'unsubmitted'
+      : ['lost-submit', 'late-submit'].includes(mode) ? 'unknown' : 'observed';
+    assert.equal(finish.promptStatus, expectedPrompt, mode);
+    assert.equal(count(env, 'submit'), mode === 'journal-failed' ? 0 : mode === 'lost-followup' ? 2 : 1, mode);
+    assert.equal(count(env, 'tool'), ['lost-followup', 'lost-tool', 'oversize'].includes(mode) ? 1 : 0, mode);
+    assert.equal(client.events.some(event => /late\.txt|unrelated/.test(event.text || '')), false, mode);
+    assert.equal(client.find('session_loaded').session.path, path, mode);
+    if (mode.startsWith('lost') || mode === 'late-submit') {
+      assert.equal(finish.outcome, 'interrupted', mode);
+      assert.match(finish.message, /unconfirmed|could not confirm/);
+    }
+    if (mode === 'lost-submit') {
+      client.socket.close();
+      const reloaded = env.open();
+      await ready(reloaded);
+      const recovered = reloaded.find('session_loaded').session.messages.find(message => message.id === 'request');
+      assert.equal(recovered.text, 'Keep this prompt');
+      assert.equal(recovered.androidSubmission, 'unknown');
+      assert.equal(count(env, 'submit'), 1);
+    }
+    if (mode === 'oversize') {
+      assert.match(finish.message, /65,000-character send limit/);
+      const message = client.find('session_loaded').session.messages.find(item => item.id === 'request');
+      const cursor = message.androidContinuation.result.files[0];
+      assert.deepEqual(cursor, { file: 'wide.txt', stop: 'outputLimit', nextLine: 8, nextColumn: 24 });
+    }
+    close(env);
+  }
+
+  for (const mode of ['late-begin', 'stuck-tool', 'cold-owner']) {
+    const env = fixture(mode === 'cold-owner' ? 'stuck-tool' : mode);
+    const client = env.open();
+    await ready(client);
+    client.run();
+    await until(() => operation(env, mode === 'late-begin' ? 'begin' : 'tool'));
+    const original = env.status();
+    if (mode === 'cold-owner') {
+      // A dead renderer cannot call close(), deliver Stop or run its finally block.
+      client.socket.readyState = WebSocket.CLOSED;
+    } else {
+      client.send({ action: 'stop_task', runId: original.runId });
+      await until(() => client.find('task_stopped'));
+      const stopped = client.find('task_stopped');
+      assert.equal(stopped.outcome, 'interrupted');
+      assert.equal(stopped.stop, 'requested');
+      assert.equal(env.status().phase, 'settling');
+      assert.equal(stopped.promptStatus, mode === 'late-begin' ? 'unsubmitted' : 'observed');
+      client.socket.close();
+    }
+    assert.equal(count(env, 'submit'), mode === 'late-begin' ? 0 : 1);
+    const reloaded = env.open();
+    await until(() => reloaded.find('android_execution_state')?.recovered?.some(item => item.runId === original.runId));
+    assert.match(reloaded.find('android_provider_status').detail, /waiting.*settle/i);
+    assert.equal(env.status().phase, 'settling');
+    if (mode === 'cold-owner') {
+      assert.match(reloaded.find('android_execution_state').recovered[0].message, /could not confirm create_file/);
+    }
+    const admits = count(env, 'begin');
+    reloaded.run();
+    assert.equal(count(env, 'begin'), admits);
+    assert.equal(env.status().runId, original.runId);
+    if (mode === 'late-begin') env.begin.resolve();
+    else env.tool.resolve();
+    await ready(reloaded);
+    assert.equal(env.status().phase, 'released');
+    assert.equal(count(env, 'submit'), mode === 'late-begin' ? 0 : 1);
+    await env.agent({ action: 'begin', ownerId: 'new-owner', runId: 'new-lease' });
+    await env.agent({ action: 'end', ownerId: original.ownerId, runId: original.runId });
+    assert.equal(env.status().runId, 'new-lease');
+    close(env);
   }
 });

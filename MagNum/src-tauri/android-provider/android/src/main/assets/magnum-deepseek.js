@@ -1,6 +1,39 @@
 (operation, args) => {
   if (location.origin !== 'https://chat.deepseek.com') return { state: 'unavailable' };
 
+  const conversation = /^\/(?:a\/)?chat\/(?:s\/)?[\w-]+$/;
+  const path = location.pathname;
+  const freshChat = pathname => pathname === '/' || /^\/a\/chat\/?$/.test(pathname);
+  const documentState = window.__magnumDeepSeekDocument ??= (() => {
+    const state = { id: crypto.randomUUID(), path: location.pathname, route: 0, gesture: 0, turn: null };
+    state.checkRoute = () => {
+      if (state.path === location.pathname) return;
+      state.path = location.pathname;
+      state.route++;
+    };
+    for (const method of ['pushState', 'replaceState']) {
+      const original = history[method];
+      history[method] = function (...values) {
+        const result = original.apply(this, values);
+        state.checkRoute();
+        return result;
+      };
+    }
+    window.addEventListener('popstate', state.checkRoute);
+    for (const event of ['click', 'keydown']) {
+      window.addEventListener(event, event => { if (event.isTrusted) state.gesture++; }, true);
+    }
+    window.navigation?.addEventListener('currententrychange', state.checkRoute);
+    return state;
+  })();
+  documentState.checkRoute();
+  const result = (state, fields = {}) => ({
+    state, path, documentId: documentState.id, routeId: String(documentState.route), ...fields
+  });
+  const sameDocument = args.documentId === documentState.id && Date.now() < Number(args.deadline);
+  if (operation !== 'status' && !sameDocument) return result('superseded');
+  if (operation === 'fill' &&
+      (args.path !== path || args.routeId !== String(documentState.route))) return result('superseded');
   const visible = el => Boolean(el?.getClientRects().length) && getComputedStyle(el).visibility !== 'hidden';
   const buttons = root => [...root.querySelectorAll('button, [role="button"]')].filter(visible);
   const enabled = el => !el.matches('[disabled], [aria-disabled="true"], .ds-button--disabled');
@@ -9,15 +42,14 @@
   const challenge = [...document.querySelectorAll('iframe')].some(frame =>
     visible(frame) && frame.clientHeight >= 65 &&
     /captcha|challenges\.cloudflare\.com/i.test(frame.title + ' ' + frame.src));
-  const path = /^\/(?:a\/)?chat\/(?:s\/)?[\w-]+$/.test(location.pathname) ? location.pathname : undefined;
   if (/^\/(?:sign_in|sign_up|login|reset_password)(?:\/|$)/.test(location.pathname) ||
       [...document.querySelectorAll('input[type="password"]')].some(visible)) {
-    return { state: 'sign_in' };
+    return result('sign_in');
   }
-  if (challenge && (dialog || !input)) return { state: 'challenge' };
-  if (!input) return { state: 'loading', path };
+  if (challenge && (dialog || !input)) return result('challenge');
+  if (!input) return result('loading');
   // Read only the presence of the site's session marker. Its value stays in WebView.
-  if (localStorage.getItem('userToken') === null) return { state: 'sign_in' };
+  if (localStorage.getItem('userToken') === null) return result('sign_in');
 
   const isSend = el => el.matches('.ds-button--primary.ds-button--circle, [aria-label="Send" i]');
   const isStop = el =>
@@ -31,23 +63,50 @@
   }
   const stop = controls.find(el => enabled(el) && isStop(el));
   const send = controls.find(el => enabled(el) && el !== stop && isSend(el));
-  if (operation === 'status') return { state: 'ready', path, busy: Boolean(stop) };
-  if (operation === 'stop') {
-    stop?.click();
-    return { state: stop ? 'stopped' : 'ready', path };
+  if (operation === 'status') {
+    return result(conversation.test(path) || freshChat(path) ? 'ready' : 'unavailable', { busy: Boolean(stop) });
   }
 
   const userSelector = '.ds-user-message, [class*="user-message"], [data-message-author-role="user"]';
   const replySelector = '.ds-markdown, [data-message-author-role="assistant"]';
+  const users = () => [...document.querySelectorAll(userSelector)].filter(el =>
+    visible(el) && !el.parentElement.closest(userSelector));
   const replies = [...document.querySelectorAll(replySelector)].filter(el =>
     visible(el) && !el.parentElement.closest(replySelector) && !el.closest(userSelector + ', [class*="think-content"], [class*="thinking"], .ds-think-block') &&
     (el.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING));
-  const lastUser = [...document.querySelectorAll(userSelector)].filter(visible).at(-1);
-  const afterLastUser = el => !lastUser || Boolean(lastUser.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
   const readReply = el => el?.innerText.trim() || '';
+  const currentTurn = documentState.turn;
+  const observe = (turn, duringClick = false) => {
+    documentState.checkRoute();
+    const current = users().at(-1);
+    const matches = current && !turn.priorUsers.has(current) &&
+      [current.innerText, current.textContent].some(value => value?.replace(/\r\n/g, '\n').trim() === turn.prompt.trim());
+    const atStart = documentState.route === turn.originRoute && location.pathname === turn.originPath;
+    const adoptable = freshChat(turn.originPath) && !turn.adopted &&
+      documentState.route === turn.originRoute + 1 && documentState.gesture === turn.gesture && conversation.test(location.pathname);
+    if (!turn.user && matches && documentState.gesture === turn.gesture && (atStart || (adoptable && duringClick))) turn.user = current;
+    if (adoptable && matches && current === turn.user) {
+      turn.adopted = true;
+      turn.path = location.pathname;
+      turn.route = documentState.route;
+    }
+    if (turn.user || (!atStart && !adoptable)) turn.observer?.disconnect();
+    return matches && current === turn.user && documentState.route === turn.route && location.pathname === turn.path;
+  };
+  const ownsReply = turn => turn?.clicked && documentState.gesture === turn.gesture && observe(turn);
+  const ownsRequest = turn => turn?.id === args.turnId && turn.owner === args.ownerId && turn.run === args.runId &&
+    ((turn.path === args.path && String(turn.route) === args.routeId) ||
+      (turn.adopted && turn.originPath === args.path && String(turn.originRoute) === args.routeId));
+  const turnResult = (state, turn, fields = {}) => result(state, {
+    turnId: turn.id, observed: ownsReply(turn), adopted: turn.adopted, ...fields
+  });
 
   if (operation === 'fill') {
-    if ((path || '/') !== args.path) return { state: 'unavailable', detail: 'The active DeepSeek conversation changed. Open the chat again.' };
+    if (args.previousTurnId && (currentTurn?.id !== args.previousTurnId ||
+        currentTurn.owner !== args.ownerId || currentTurn.run !== args.runId || !ownsReply(currentTurn))) {
+      return result('superseded');
+    }
+    if (!args.turnId || !args.runId || !args.ownerId || !Number.isFinite(Number(args.deadline))) return result('superseded');
     if (stop) return { state: 'busy' };
     if (!controls.length || !(input instanceof HTMLTextAreaElement) || input.disabled || input.readOnly) {
       return { state: 'unavailable', detail: 'The DeepSeek send control could not be found.' };
@@ -69,39 +128,62 @@
         return { state: 'checking_thinking', detail: 'DeepSeek did not confirm the selected DeepThink setting.' };
       }
     }
-    window.__magnumDeepSeekTurn = {
-      prior: [...replies], last: readReply(replies.at(-1)), path: path || '/', submitted: false
+    currentTurn?.observer?.disconnect();
+    documentState.turn = {
+      id: args.turnId, owner: args.ownerId, run: args.runId, prompt: args.prompt.replace(/\r\n/g, '\n'),
+      path, originPath: path, route: documentState.route, originRoute: documentState.route,
+      priorUsers: new Set(users()), priorReplies: new Set(replies), clicked: false, adopted: false
     };
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, args.prompt);
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    return { state: 'filled', path };
+    return turnResult('filled', documentState.turn);
   }
 
-  const turn = window.__magnumDeepSeekTurn;
-  if (operation === 'submit') {
-    if (!turn || turn.path !== (path || '/') || turn.submitted || !input.value.trim()) {
-      return { state: 'unavailable', detail: 'DeepSeek’s chat composer changed before sending.' };
-    }
-    if (!send) return { state: 'awaiting_send' };
-    turn.submitted = true;
-    send.click();
-    return { state: 'submitted', path };
+  const turn = currentTurn;
+  if (turn?.clicked) observe(turn);
+  if (!ownsRequest(turn) || documentState.route !== turn.route || location.pathname !== turn.path) {
+    return result('superseded');
   }
+
+  if (operation === 'submit') {
+    if (turn.clicked) return turnResult('superseded', turn);
+    if (input.value !== turn.prompt || stop) return turnResult('not_submitted', turn);
+    if (!send) return turnResult('awaiting_send', turn);
+    if (Date.now() >= Number(args.deadline)) return turnResult('not_submitted', turn);
+    turn.clicked = true;
+    turn.gesture = documentState.gesture;
+    turn.observer = new MutationObserver(() => observe(turn));
+    turn.observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    send.click();
+    observe(turn, true);
+    // Navigation during click can change the path captured at the start of this evaluation.
+    return turnResult('clicked', turn, { path: location.pathname, routeId: String(documentState.route) });
+  }
+
+  if (operation === 'stop' || operation === 'stop_status') {
+    if (!ownsReply(turn) || Date.now() >= Number(args.deadline)) return turnResult('unconfirmed', turn);
+    if (!stop) return turnResult('idle', turn);
+    if (operation === 'stop_status') return turnResult('unconfirmed', turn);
+    stop.click();
+    return turnResult('stop_requested', turn);
+  }
+
+  if (!ownsReply(turn)) {
+    return turnResult(turn.user ? 'superseded' : 'waiting', turn);
+  }
+  if (operation === 'verify') return turnResult(stop ? 'busy' : 'verified', turn);
 
   if (operation === 'poll') {
-    if (!turn?.submitted) return { state: 'unavailable', detail: 'DeepSeek reloaded while the prompt was running.' };
-    const fresh = replies.filter(el => afterLastUser(el));
-    const reply = fresh.at(-1);
+    const reply = replies.filter(el => !turn.priorReplies.has(el) &&
+      Boolean(turn.user.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)).at(-1);
     const text = readReply(reply);
-    if (!text || (turn.prior.includes(reply) && text === turn.last)) {
-      return { state: 'waiting', path, busy: Boolean(stop) };
-    }
+    if (!text) return turnResult('waiting', turn, { busy: Boolean(stop) });
     const blocks = [...reply.querySelectorAll('pre code, pre:not(:has(code))')]
       .map(block => block.textContent.trim()).filter(code => code.startsWith('{'));
     const raw = reply.textContent.trim();
-    return { state: 'reply', path, text: text.slice(0, 300000),
+    return turnResult('reply', turn, { text: text.slice(0, 300000),
       ...(raw && raw !== text ? { rawText: raw.slice(0, 300000) } : {}),
-      ...(blocks.length === 1 ? { code: blocks[0].slice(0, 300000) } : {}), busy: Boolean(stop) };
+      ...(blocks.length === 1 ? { code: blocks[0].slice(0, 300000) } : {}), busy: Boolean(stop) });
   }
 
   return { state: 'unavailable' };
