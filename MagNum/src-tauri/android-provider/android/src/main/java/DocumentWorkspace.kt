@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.FileDescriptor
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.util.Locale
 
@@ -39,16 +40,29 @@ internal class DocumentWorkspace(context: Context) {
     }
 
     fun perform(args: JSONObject): JSObject {
+        val operation = args.getString("operation")
+        if (operation != "readWindow" && operation != "search") return perform(args, operation)
+        return try {
+            perform(args, operation)
+        } catch (failure: Exception) {
+            val message = failure.message ?: "Android could not access the selected folder."
+            throw IllegalStateException(message.take(512).trimEnd { it.isHighSurrogate() })
+        }
+    }
+
+    private fun perform(args: JSONObject, operation: String): JSObject {
         val tree = Uri.parse(args.getString("uri"))
         check(isProjectTree(tree) && resolver.persistedUriPermissions.any {
             it.uri == tree && it.isReadPermission && it.isWritePermission
         }) { "Folder access was lost. Open the folder again in Android’s picker." }
 
-        val operation = args.getString("operation")
         val root = root(tree)
         if (operation == "check") return JSObject()
         val path = args.getString("path")
-        val parts = parts(path)
+        if (operation == "readWindow" || operation == "search") {
+            check(path.toByteArray(Charsets.UTF_8).size <= workspacePathBytes) { "The workspace path is too long." }
+        }
+        val parts = workspaceParts(path)
         return when (operation) {
             "list" -> {
                 val limit = args.getInt("limit").coerceIn(1, 1200)
@@ -60,6 +74,27 @@ internal class DocumentWorkspace(context: Context) {
             "read" -> {
                 val file = resolve(tree, root, parts)
                 JSObject().put("content", readText(tree, file, path))
+            }
+            "readWindow" -> {
+                val start = args.getInt("startLine")
+                val end = args.getInt("endLine")
+                val column = args.getInt("startColumn")
+                val outputBytes = args.getInt("outputBytes")
+                val file = resolve(tree, root, parts, RowBudget(workspaceLookupRows))
+                openText(tree, file, path).use {
+                    val result = readWindow(WorkspaceText(it, windowScanBytes), start, end, column, outputBytes)
+                    JSObject().put("text", result.text).put("stop", result.stop)
+                        .put("nextLine", result.nextLine ?: JSONObject.NULL)
+                        .put("nextColumn", result.nextColumn ?: JSONObject.NULL)
+                        .put("scannedBytes", result.scannedBytes)
+                }
+            }
+            "search" -> {
+                val query = args.getString("query")
+                check(query.toByteArray(Charsets.UTF_8).size in 1..1024) { "Invalid search query." }
+                val folder = resolve(tree, root, parts, RowBudget(workspaceLookupRows))
+                check(folder.isDirectory) { "$path is not a folder." }
+                search(tree, folder, parts, WorkspaceQuery(query))
             }
             "create" -> {
                 create(tree, root, parts, args.getString("content"))
@@ -95,26 +130,21 @@ internal class DocumentWorkspace(context: Context) {
             if (it.moveToFirst()) Entry(it.getString(0), it.getString(1), it.getString(2), it.getInt(3)) else null
         } ?: error("The folder or file is unavailable. Check it in Android Files.")
 
-    private fun validName(name: String) =
-        name.isNotEmpty() && name != "." && name != ".." && name.none { it == '/' || it == '\\' || it == '\u0000' }
+    private class RowBudget(var remaining: Int)
 
-    private fun parts(path: String): List<String> {
-        check(path.isNotEmpty() && !path.startsWith('/')) { "Use a folder-relative path." }
-        val parts = path.split('/').filter { it.isNotEmpty() && it != "." }
-        check(parts.size <= 64 && parts.all(::validName)) { "Use a valid folder-relative path." }
-        return parts
-    }
-
-    private fun children(tree: Uri, parent: Entry, limit: Int, name: String? = null): List<Entry> {
+    private fun children(
+        tree: Uri, parent: Entry, limit: Int, name: String? = null, rows: RowBudget? = null
+    ): List<Entry> {
         check(parent.isDirectory) { "${parent.name} is not a folder." }
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent.id)
         val cursor = resolver.query(uri, columns, null, null, null)
             ?: error("Android could not list ${parent.name}.")
         return cursor.use {
             buildList {
-                while (size < limit && it.moveToNext()) {
+                while ((rows == null || rows.remaining > 0) && size < limit && it.moveToNext()) {
+                    if (rows != null) rows.remaining--
                     val displayName = it.getString(1) ?: continue
-                    if (validName(displayName) && (name == null || name == displayName)) {
+                    if (validWorkspaceName(displayName) && (name == null || name == displayName)) {
                         add(Entry(it.getString(0), displayName, it.getString(2), it.getInt(3)))
                     }
                 }
@@ -122,15 +152,16 @@ internal class DocumentWorkspace(context: Context) {
         }
     }
 
-    private fun child(tree: Uri, parent: Entry, name: String): Entry? {
-        val matches = children(tree, parent, 2, name)
+    private fun child(tree: Uri, parent: Entry, name: String, rows: RowBudget? = null): Entry? {
+        val matches = children(tree, parent, 2, name, rows)
         check(matches.size <= 1) { "The folder contains multiple entries named $name." }
+        check(rows == null || rows.remaining > 0) { "Document lookup exceeded its directory scan limit." }
         return matches.firstOrNull()
     }
 
-    private fun resolve(tree: Uri, root: Entry, parts: List<String>): Entry =
+    private fun resolve(tree: Uri, root: Entry, parts: List<String>, rows: RowBudget? = null): Entry =
         parts.fold(root) { parent, name ->
-            child(tree, parent, name) ?: error("File or folder not found: ${parts.joinToString("/")}")
+            child(tree, parent, name, rows) ?: error("File or folder not found: ${parts.joinToString("/")}")
         }
 
     private class ListingBudget(var remaining: Int)
@@ -152,10 +183,83 @@ internal class DocumentWorkspace(context: Context) {
         return entries
     }
 
-    private fun readText(tree: Uri, entry: Entry, path: String): String {
+    private fun search(tree: Uri, folder: Entry, path: List<String>, query: WorkspaceQuery): JSObject {
+        val rows = RowBudget(searchRows)
+        val report = WorkspaceSearchReport()
+        fun visit(directory: Entry, parent: String, depth: Int) {
+            if (report.stopped) return
+            if (rows.remaining == 0 || report.directories == searchDirectories) {
+                report.limits.add("traversal")
+                return
+            }
+            report.directories++
+            val remaining = rows.remaining
+            val entries = try {
+                children(tree, directory, rows.remaining, rows = rows)
+            } catch (failure: Exception) {
+                if (depth == 1) throw failure
+                report.directoryError(parent)
+                return
+            }
+            // Only use a complete directory snapshot so duplicate names cannot
+            // be mistaken for an unambiguous workspace-relative path.
+            if (rows.remaining == 0) {
+                report.limits.add("traversal")
+                return
+            }
+            val invalidEntries = remaining - rows.remaining - entries.size
+            if (invalidEntries > 0) report.skipEntry(parent, "invalidName", invalidEntries)
+            for ((name, matches) in entries.groupBy { it.name }.toSortedMap()) {
+                if (report.stopped) break
+                if (name.length > workspacePathBytes) {
+                    report.skipEntry(parent, "pathLimit")
+                    continue
+                }
+                val relative = if (parent.isEmpty()) name else "$parent/$name"
+                if (path.size + depth > workspacePathParts || relative.toByteArray(Charsets.UTF_8).size > workspacePathBytes) {
+                    report.skipEntry(parent, "pathLimit")
+                    continue
+                }
+                if (matches.size != 1) {
+                    report.skipEntry(relative, "ambiguousName")
+                    continue
+                }
+                val child = matches.single()
+                if (child.isVirtual) {
+                    report.skipFile(relative, "virtualDocument")
+                } else if (!child.isDirectory) {
+                    report.scan(relative, query) { openText(tree, child, relative) }
+                } else if (name != ".git") {
+                    if (depth == searchDepth) report.limits.add("depth") else visit(child, relative, depth + 1)
+                }
+            }
+        }
+        visit(folder, path.joinToString("/"), 1)
+        val matches = JSONArray()
+        for (match in report.matches) {
+            matches.put(JSObject().put("file", match.file).put("line", match.line)
+                .put("text", match.text).put("textClipped", match.textClipped))
+        }
+        val issues = JSONArray()
+        for (issue in report.issues) {
+            issues.put(JSObject().put("file", issue.file).put("reason", issue.reason))
+        }
+        return JSObject().put("matches", matches).put("truncated", report.truncated)
+            .put("coverage", JSObject()
+                .put("attemptedFiles", report.attemptedFiles).put("completeFiles", report.completeFiles)
+                .put("skippedFiles", report.skippedFiles).put("partialFiles", report.partialFiles)
+                .put("skippedEntries", report.skippedEntries).put("directoryErrors", report.directoryErrors)
+                .put("directories", report.directories).put("visitedRows", searchRows - rows.remaining)
+                .put("scannedBytes", report.scannedBytes).put("limits", JSONArray(report.limits)).put("issues", issues))
+    }
+
+    private fun openText(tree: Uri, entry: Entry, path: String): InputStream {
         check(!entry.isDirectory && !entry.isVirtual) { "$path is not a regular file." }
-        val input = resolver.openInputStream(entry.uri(tree)) ?: error("Android could not read $path.")
-        val bytes = input.use {
+        return resolver.openInputStream(entry.uri(tree)) ?: error("Android could not read $path.")
+    }
+
+    private fun readText(tree: Uri, entry: Entry, path: String): String {
+        val bytes = openText(tree, entry, path).use {
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {

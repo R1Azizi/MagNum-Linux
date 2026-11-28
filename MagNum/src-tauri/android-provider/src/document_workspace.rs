@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use magnum_core::workspace_agent::WorkspaceAccess;
+use magnum_core::workspace_agent::{TextWindow, WindowRequest, WorkspaceAccess};
+use magnum_fs::text_window::bounded_path;
 use magnum_fs::{exact_patch, workspace::FileNode};
 use serde_json::{Value, json};
 use tauri::{Runtime, plugin::PluginHandle};
@@ -33,6 +34,18 @@ impl<R: Runtime> WorkspaceAccess for DocumentWorkspace<R> {
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| "Android did not return the file content.".into())
+    }
+
+    fn read_window(&self, path: &str, request: WindowRequest) -> Result<TextWindow, String> {
+        bounded_path(path)?;
+        let args = serde_json::to_value(request).map_err(|error| error.to_string())?;
+        let result = self.call("readWindow", path, args)?;
+        serde_json::from_value(result).map_err(|error| error.to_string())
+    }
+
+    fn search(&self, query: &str, path: &str) -> Result<Value, String> {
+        bounded_path(path)?;
+        self.call("search", path, json!({ "query": query }))
     }
 
     fn list(

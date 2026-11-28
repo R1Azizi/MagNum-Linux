@@ -1,3 +1,4 @@
+use crate::text_window::{bounded_path, read_window, TextWindow, WindowRequest};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
@@ -73,6 +74,15 @@ impl Workspace {
             return Err(format!("{relative} is not a text file."));
         }
         String::from_utf8(bytes).map_err(|_| format!("{relative} is not UTF-8 text."))
+    }
+
+    pub fn read_window(&self, relative: &str, request: WindowRequest) -> Result<TextWindow, String> {
+        bounded_path(relative)?;
+        let full = self.resolve(relative)?;
+        if !full.is_file() {
+            return Err(format!("File not found: {relative}"));
+        }
+        read_window(fs::File::open(full).map_err(|e| e.to_string())?, request)
     }
 
     pub fn list(
