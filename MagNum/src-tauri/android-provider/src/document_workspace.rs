@@ -28,7 +28,11 @@ pub struct DocumentWorkspace<R: Runtime> {
 impl<R: Runtime> DocumentWorkspace<R> {
     pub fn inspect(&self) -> Result<Value, String> {
         let result = self.call("list", ".", json!({ "depth": 10, "limit": 800 }))?;
-        Ok(json!({ "tree": result["entries"], "name": result["name"] }))
+        Ok(json!({
+            "tree": result["entries"],
+            "name": result["name"],
+            "truncated": result["truncated"] == true,
+        }))
     }
 
     fn call(&self, operation: &str, path: &str, mut args: Value) -> Result<Value, String> {

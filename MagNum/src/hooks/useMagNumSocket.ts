@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type {
-  AndroidExecutionState, AndroidReview, Attachment, ChatMessage, EditDetail, EditSummary, ExecutionState, FileNode, InspectionCapabilities,
+  AndroidFilePreview, AndroidPreviewRange, AndroidPreviewWindow, AndroidExecutionState, AndroidReview, Attachment, ChatMessage, EditDetail, EditSummary, ExecutionState, FileNode, InspectionCapabilities,
   ModelProvider, RightPanelTab, RunDescriptor, SessionMeta, SessionSnapshot
 } from '../types';
 import type { AndroidTool } from './androidAgent';
@@ -86,6 +86,16 @@ async function getWsToken(port: number): Promise<string> {
   throw new Error('Could not obtain WebSocket token');
 }
 
+const firstPreviewRange = { startLine: 1, startColumn: 0, endLine: 500 };
+const retainedPreviewWindows = 8;
+const maxPreviewLine = 8 * 1024 * 1024 + 1;
+
+type PreviewState = AndroidFilePreview & {
+  requestId: string;
+  range: AndroidPreviewRange;
+  nextRange?: AndroidPreviewRange;
+};
+
 export function useMagNumSocket(onOpenRightTab: (tab: RightPanelTab) => void, lang: Language = 'en') {
   const langRef = useRef<Language>(lang);
   useEffect(() => { langRef.current = lang; }, [lang]);
@@ -101,6 +111,15 @@ export function useMagNumSocket(onOpenRightTab: (tab: RightPanelTab) => void, la
   const [fileTree, setFileTree] = useState<FileNode[]>([]);
   const [selectedFileName, setSelectedFileName] = useState('');
   const [selectedFileContent, setSelectedFileContent] = useState<string | null>(null);
+  const [fileTreeTruncated, setFileTreeTruncated] = useState(false);
+  const [androidPreview, setAndroidPreview] = useState<PreviewState | null>(null);
+  const previewRef = useRef<PreviewState | null>(null);
+  const previewSequence = useRef(0);
+  const previewWorkspace = useRef<{ path: string; generation: number } | null>(null);
+  const updatePreview = (preview: PreviewState | null) => {
+    previewRef.current = preview;
+    setAndroidPreview(preview);
+  };
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [streamingState, setStreamingState] = useState<{ text?: string; thought?: string; action?: string | null } | null>(null);
   const streamingTextRef = useRef<string>('');
@@ -476,15 +495,42 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             break;
           case 'workspace_loaded':
             if (isAndroid) {
-              setSelectedFileName('');
-              setSelectedFileContent(null);
+              if (previewWorkspace.current?.generation !== data.workspaceGeneration) updatePreview(null);
+              previewWorkspace.current = { path: data.path, generation: data.workspaceGeneration };
+              setFileTreeTruncated(Boolean(data.truncated));
               setAndroidFolderName(data.name || '');
               if (!activeCommand.current) setTermCwd(data.name || '');
             }
             setActiveWorkspace(data.path);
             setFileTree(data.tree || []);
             break;
+          case 'android_file_preview': {
+            const pending = previewRef.current;
+            if (!isAndroid || !pending?.loading || pending.requestId !== data.requestId ||
+                pending.filename !== data.filename || previewWorkspace.current?.generation !== data.workspaceGeneration) break;
+            if (data.error) {
+              updatePreview({ ...pending, loading: false, error: data.error });
+              break;
+            }
+            const page: AndroidPreviewWindow = data.window;
+            const chunks = page.text ? [...pending.chunks, page.text] : pending.chunks;
+            let nextRange: AndroidPreviewRange | undefined;
+            if (page.nextLine !== null && page.nextColumn !== null) {
+              nextRange = {
+                startLine: page.nextLine,
+                startColumn: page.nextColumn,
+                endLine: page.stop === 'range' ? Math.min(page.nextLine + 499, maxPreviewLine) : pending.range.endLine
+              };
+            }
+            updatePreview({
+              ...pending, loading: false, stop: page.stop, nextRange,
+              chunks: chunks.slice(-retainedPreviewWindows),
+              earlierTextDiscarded: pending.earlierTextDiscarded || chunks.length > retainedPreviewWindows
+            });
+            break;
+          }
           case 'file_content':
+            if (isAndroid) break;
             setSelectedFileName(data.filename);
             setSelectedFileContent(data.content);
             onOpenRightTab('files');
@@ -764,7 +810,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
           case 'patch_result':
           case 'file_patched':
             setPendingPatches([]);
-            if (data.file && data.file === selectedFileNameRef.current) {
+            if (!isAndroid && data.file && data.file === selectedFileNameRef.current) {
               socket?.send(JSON.stringify({ action: 'read_file', filename: data.file }));
             }
             break;
@@ -847,6 +893,32 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
   }, [ws, runId]);
 
   useEffect(() => { sendActionRef.current = sendAction; }, [sendAction]);
+
+  const requestPreview = (filename: string, range: AndroidPreviewRange, previous?: PreviewState) => {
+    const workspace = previewWorkspace.current;
+    if (!workspace?.path || ws?.readyState !== WebSocket.OPEN) return;
+    const requestId = String(++previewSequence.current);
+    updatePreview({
+      chunks: [], earlierTextDiscarded: false, ...previous,
+      filename, range, requestId, loading: true, error: undefined
+    });
+    sendAction('preview_file', { filename, range, requestId, workspaceGeneration: workspace.generation });
+  };
+
+  const openAndroidPreview = (filename: string) => {
+    if (previewRef.current?.filename === filename && previewRef.current.loading) return;
+    requestPreview(filename, firstPreviewRange);
+  };
+
+  const controlAndroidPreview = (action: 'continue' | 'retry' | 'refresh') => {
+    const preview = previewRef.current;
+    if (!preview || preview.loading) return;
+    if (action === 'refresh') requestPreview(preview.filename, firstPreviewRange);
+    if (action === 'retry' && preview.error) requestPreview(preview.filename, preview.range, preview);
+    if (action === 'continue' && preview.nextRange && !preview.error) {
+      requestPreview(preview.filename, preview.nextRange, preview);
+    }
+  };
 
   const requestInspector = useCallback(<T,>(action: string, fields: Record<string, unknown>): Promise<T | undefined> => {
     if (ws?.readyState !== WebSocket.OPEN) return Promise.resolve(undefined);
@@ -1058,8 +1130,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     accountInfo,
     inspectorCapabilities, engineConnected, inspectionRevision, requestInspector, localActivity: localActivity.current,
     activeWorkspace,
-    fileTree,
-    selectedFileName,
+    fileTree, fileTreeTruncated, androidPreview, openAndroidPreview, controlAndroidPreview,
+    selectedFileName: isAndroid ? androidPreview?.filename || '' : selectedFileName,
     selectedFileContent,
     messages,
     streamingState,

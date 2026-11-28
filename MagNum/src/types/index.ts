@@ -38,6 +38,29 @@ export interface FileNode {
   children?: FileNode[];
 }
 
+export interface AndroidPreviewRange {
+  startLine: number;
+  startColumn: number;
+  endLine: number;
+}
+
+export interface AndroidPreviewWindow {
+  text: string;
+  stop: 'eof' | 'range' | 'outputLimit' | 'scanLimit';
+  nextLine: number | null;
+  nextColumn: number | null;
+  scannedBytes: number;
+}
+
+export interface AndroidFilePreview {
+  filename: string;
+  chunks: string[];
+  earlierTextDiscarded: boolean;
+  loading: boolean;
+  error?: string;
+  stop?: AndroidPreviewWindow['stop'];
+}
+
 export type ModelProvider = 'deepseek' | 'gemini' | 'chatgpt';
 
 export interface SessionMeta {

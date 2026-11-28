@@ -123,7 +123,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
   const {
     activeWorkspace,
     inspectorCapabilities, engineConnected, inspectionRevision, requestInspector, localActivity,
-    fileTree,
+    fileTree, fileTreeTruncated, androidPreview, openAndroidPreview, controlAndroidPreview,
     selectedFileName,
     selectedFileContent,
     messages,
@@ -519,6 +519,9 @@ isRunning={isRunning}
             terminalLogs={terminalLogs}
             patchHistory={patchHistory}
             fileTree={fileTree}
+            fileTreeTruncated={fileTreeTruncated}
+            androidPreview={androidPreview}
+            onPreviewAction={controlAndroidPreview}
             selectedFileName={selectedFileName}
             selectedFileContent={selectedFileContent}
             agentStatus={agentStatus}
@@ -528,7 +531,14 @@ isRunning={isRunning}
             onRejectPatch={() => sendAction('reject_patch')}
             onApproveCommand={() => sendAction('approve_command')}
             onRejectCommand={() => sendAction('reject_command')}
-            onOpenFile={(name) => sendAction('read_file', { filename: name })}
+            onOpenFile={name => {
+              if (isAndroid) {
+                openAndroidPreview(name);
+                openRightTab('files');
+              } else {
+                sendAction('read_file', { filename: name });
+              }
+            }}
             onOpenBrowser={() => sendAction('open_browser')}
             lang={language}
             termLines={termLines}

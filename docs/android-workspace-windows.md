@@ -1,8 +1,8 @@
 # Android workspace read windows
 
-The Android agent uses the same persisted read/write folder grant and folder-relative path checks for windows and search. Reads accept regular, non-virtual documents. The desktop Node reader still uses its 1,000-line delivery window. Android patch preflight, SAF replacement, the current inspector, and Lua scripts and modules use the separate 256 KiB whole-file read path.
+The Android agent uses the same persisted read/write folder grant and folder-relative path checks for windows and search. Reads accept regular, non-virtual documents. The desktop Node reader still uses its 1,000-line delivery window. Android patch preflight, SAF replacement, and Lua scripts and modules use the separate 256 KiB whole-file read path.
 
-## Preview contract for F02
+## Android Files preview
 
 From the Android Rust bridge, call `DocumentWorkspace::read_window` via the `WorkspaceAccess` trait with the selected tree URI, a workspace-relative file path, and `WindowRequest::new(start_line, end_line, start_column, output_bytes)` from `magnum_core::workspace_agent`. The request requires inclusive, 1-based line coordinates in 1–8,388,609, a zero-based `start_column` in 0–8,388,608, and a text budget in 6–10,000 bytes. The path limit is 4,096 UTF-8 bytes and the SAF resolver allows up to 64 components. Keep the existing main-window and selected-workspace checks when routing the call.
 
@@ -18,6 +18,10 @@ The returned `TextWindow` serializes as `{ text, stop, nextLine, nextColumn, sca
 Columns are UTF-8 byte offsets within the line's text. A cursor can stay on the same line, including when the next byte to deliver represents its LF. Use the returned coordinate pair together. Invalid range values, columns within a scalar or past a known line end, invalid UTF-8 or NUL in the examined prefix, path and grant failures, and provider I/O errors fail the request. Bytes buffered beyond the examined prefix do not participate in text validation. Validation can include the first scalar after the returned text to distinguish EOF, a range boundary, and an output limit.
 
 Each successful request opens one forward-only stream and closes it on return. Continuation reopens the source and scans again from the beginning, with a hard 8 MiB cap on bytes read per call. There is no retained stream or file snapshot. If a file changes between requests, restart the preview from its first page. Streams at exactly the scan cap may report `scanLimit` because an EOF probe would exceed that cap. An incomplete UTF-8 scalar or potentially split CRLF at the cap stays out of the response. SAF calls use the existing serialized workspace worker. The byte and request budgets do not bound provider latency.
+
+The Files inspector sends the selected tree URI, file and coordinates to the main-window `preview` action. The bridge fixes the budget at 10,000 escaped text bytes. The UI starts with lines 1–500, advances the range in 500-line blocks, and retains the eight latest nonempty windows (up to 80,000 UTF-8 text bytes). It joins those windows directly and indicates when earlier text has been cleared. Refresh starts the preview again at line 1. Retry repeats the failed window.
+
+The UI transport allows one native preview read in flight and keeps only the latest pending preview. It matches results and failures by request ID, file and workspace generation. Selecting a folder again starts a new generation even when Android returns the same URI. Tree refreshes within a generation preserve the preview. The tree uses the existing list limits of 800 entries and 10 levels and surfaces the existing row-limit truncation flag.
 
 ## Agent reads and search
 

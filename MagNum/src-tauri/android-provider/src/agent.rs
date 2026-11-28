@@ -1,6 +1,6 @@
 use magnum_core::{
     Action,
-    workspace_agent::{self, FILE_TOOLS, WorkspaceAccess},
+    workspace_agent::{self, FILE_TOOLS, WINDOW_MAX_BYTES, WindowRequest, WorkspaceAccess},
 };
 use serde_json::{Value, json};
 use tauri::{Runtime, State, ipc::Channel, plugin::PluginHandle};
@@ -61,13 +61,32 @@ pub async fn android_agent<R: Runtime>(
             .map_err(|e| e.to_string()),
         "inspect" => {
             let workspace = workspace();
-            let file = field("file").to_owned();
+            tauri::async_runtime::spawn_blocking(move || workspace.inspect())
+                .await
+                .map_err(|e| e.to_string())?
+        }
+        "preview" => {
+            let workspace = workspace();
+            let file = field("file");
+            if workspace.uri.is_empty() || file.is_empty() {
+                return Err("Choose a file in the selected Android workspace.".into());
+            }
+            let coordinate = |key: &str| {
+                request.params[key]
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or_else(|| format!("Invalid preview coordinate: {key}."))
+            };
+            let window = WindowRequest::new(
+                coordinate("startLine")?,
+                coordinate("endLine")?,
+                coordinate("startColumn")?,
+                WINDOW_MAX_BYTES,
+            )?;
+            let file = file.to_owned();
             tauri::async_runtime::spawn_blocking(move || {
-                if file.is_empty() {
-                    workspace.inspect()
-                } else {
-                    Ok(json!({ "content": workspace.read(&file)? }))
-                }
+                serde_json::to_value(workspace.read_window(&file, window)?)
+                    .map_err(|e| e.to_string())
             })
             .await
             .map_err(|e| e.to_string())?

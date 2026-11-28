@@ -31,6 +31,39 @@ test('desktop UI restores a run and scopes approvals, verification and rejected 
   const ui = await openUI(t, {}, () => {
     window.__TAURI_INTERNALS__ = { invoke: async command =>
       command.includes('backend_port') ? 5454 : command === 'read_ws_token' ? 'a'.repeat(64) : null };
+    // Supply Monaco's host API locally so the preview assertion can run offline.
+    const models = new Map();
+    window.monaco = {
+      Uri: { parse: uri => uri },
+      editor: {
+        EditorOption: { readOnly: 'readOnly' },
+        getModel: uri => models.get(uri),
+        createModel(value, language, uri) {
+          const model = { value, language, uri, dispose: () => models.delete(uri) };
+          models.set(uri, model);
+          return model;
+        },
+        create(host, options) {
+          let model = options.model;
+          const render = () => {
+            host.textContent = model.value;
+            host.dataset.previewLanguage = model.language;
+            host.dataset.previewReadOnly = String(options.readOnly);
+          };
+          render();
+          return {
+            getModel: () => model,
+            setModel: next => { model = next; render(); },
+            getOption: key => options[key],
+            setValue: value => { model.value = value; render(); },
+            saveViewState() {}, restoreViewState() {}, updateOptions() {}, dispose() {}
+          };
+        },
+        setModelLanguage(model, language) { model.language = language; },
+        setTheme() {},
+        onDidChangeMarkers: () => ({ dispose() {} })
+      }
+    };
     const run = { runId: 'active', sessionId: 'session', provider: 'deepseek', accountKey: 'account' };
     const session = {
       id: 'session', title: 'Saved prompt', provider: 'deepseek',
@@ -68,6 +101,9 @@ test('desktop UI restores a run and scopes approvals, verification and rejected 
             this.emit({ ...next, event: 'task_stopped', promptSent: false });
           }, 0);
         }
+        if (action.action === 'read_file') {
+          this.emit({ event: 'file_content', filename: action.filename, content: 'const fixture = true;' });
+        }
         if (action.action === 'new_chat') {
           const { provider, navigationId } = action;
           setTimeout(() => {
@@ -90,6 +126,18 @@ test('desktop UI restores a run and scopes approvals, verification and rejected 
   await ui.evaluate(() => window.disconnect());
   await captcha.waitFor({ state: 'hidden' });
   await captcha.waitFor();
+  await emit([{ event: 'workspace_loaded', path: '/fixture', tree: [
+    { name: 'preview.ts', relPath: 'preview.ts', isDir: false }
+  ] }]);
+  await ui.keyboard.press('Control+g');
+  await ui.getByRole('button', { name: 'preview.ts' }).click();
+  await ui.locator('[data-preview-language="typescript"][data-preview-read-only="true"]')
+    .getByText('const fixture = true;', { exact: true }).waitFor();
+  assert.deepEqual(await ui.evaluate(() => window.actions.find(action => action.action === 'read_file')),
+    { action: 'read_file', filename: 'preview.ts' });
+  await panel('PowerShell');
+  await emit([{ event: 'file_content', filename: 'preview.ts', content: 'const updated = true;' }]);
+  await ui.getByText('const updated = true;', { exact: true }).waitFor();
   await panel('Edit Review');
   await ui.getByText('$ echo restored', { exact: true }).waitFor();
   await emit([
@@ -153,7 +201,7 @@ test('desktop UI restores a run and scopes approvals, verification and rejected 
   await cooldown.waitFor({ state: 'hidden' });
 });
 
-test('built compact Android UI recovers review across drawer, Settings, navigation, and WebView reload', async t => {
+test('built compact Android UI preserves review and supports bounded file previews', async t => {
   const ui = await openUI(t, {
     viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true,
     userAgent: 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36'
@@ -171,6 +219,10 @@ test('built compact Android UI recovers review across drawer, Settings, navigati
         provider: 'deepseek', path: '/a/chat/s/other', messages: [{ id: 'other', role: 'user', text: 'Other chat message' }]
       }]));
     }
+    window.previewCalls = [];
+    const previewText = 'é😀'.repeat(1666) + 'éé'; // 10,000 UTF-8 bytes
+    const windowResult = (text, stop = 'eof', nextLine = null, nextColumn = null, scannedBytes = 8192) =>
+      ({ text, stop, nextLine, nextColumn, scannedBytes });
     window.dropAndroidReview = true;
     const NativeMessageEvent = window.MessageEvent;
     window.MessageEvent = class extends NativeMessageEvent {
@@ -234,7 +286,44 @@ test('built compact Android UI recovers review across drawer, Settings, navigati
           switch (request.action) {
             case 'capabilities': return { tools: [{ action: 'execute_command', description: 'Run Lua', args: '{}' }, { action: 'patch_file', args: '{}' }] };
             case 'pick_folder': return { path: window.pickOther ? other : folder };
-            case 'inspect': return { name: request.path === folder ? 'fixture-project' : 'fixture-other', tree: [] };
+            case 'inspect': return {
+              name: request.path === folder ? 'fixture-project' : 'fixture-other', truncated: true,
+              tree: ['large.txt', 'empty.txt', 'ceiling.txt', 'slow.txt', 'test.lua']
+                .map(name => ({ name, relPath: name, isDir: false }))
+            };
+            case 'preview': {
+              window.previewCalls.push(request);
+              if (request.file === 'slow.txt') {
+                return new Promise((resolve, reject) => {
+                  window.finishSlow = success => success
+                    ? resolve(windowResult('Late preview content'))
+                    : reject('Late preview failure');
+                });
+              }
+              if (request.file === 'empty.txt') return windowResult('', 'eof', null, null, 0);
+              if (request.file === 'ceiling.txt') return windowResult('Readable prefix', 'scanLimit', null, null, 8 * 1024 * 1024);
+              if (request.file === 'test.lua') return windowResult('return false');
+              if (window.updated && request.startColumn === 0) return windowResult('Updated file');
+              if (window.deferNext) {
+                window.deferNext = false;
+                return new Promise(resolve => {
+                  window.completePage = () => resolve(windowResult(previewText, 'outputLimit', 1, request.startColumn + 10000));
+                });
+              }
+              if (window.revoked) throw new Error('Folder access was lost. Open the folder again in Android’s picker.');
+              if (window.transient) {
+                window.transient = false;
+                throw new Error('Temporary provider failure');
+              }
+              if (request.endLine === 500 && request.startLine === 1) {
+                if (request.startColumn === 270000) return windowResult('😀\n', 'range', 501, 0, 278192);
+                return windowResult(previewText, 'outputLimit', 1, request.startColumn + 10000, request.startColumn + 16384);
+              }
+              if (request.startLine === 501 && request.endLine === 1000 && request.startColumn === 0) {
+                return windowResult('Beyond 256 KiB', 'eof', null, null, 280000);
+              }
+              throw new Error('Unexpected preview window');
+            }
             case 'status': return status();
             case 'begin':
               if (sessionStorage.getItem('nativeRun')) throw new Error('Run slot still occupied');
@@ -251,6 +340,10 @@ test('built compact Android UI recovers review across drawer, Settings, navigati
               if (request.runId !== sessionStorage.getItem('nativeRun')) throw new Error('Wrong run');
               sessionStorage.setItem('toolWorkspace', sessionStorage.getItem('nativeWorkspace'));
               sessionStorage.setItem('toolCount', String(Number(sessionStorage.getItem('toolCount')) + 1));
+              if (request.tool.action === 'patch_file') {
+                return { effect: 'observed', success: true,
+                  details: [{ success: true, file: 'test.lua', edit: { search: 'return false', replace: 'return true' } }] };
+              }
               output.onmessage({ line: 'Android terminal output', isErr: false });
               return { effect: 'observed', success: true, exitCode: 0, status: 'exited', output: 'Android terminal output' };
           }
@@ -287,6 +380,16 @@ test('built compact Android UI recovers review across drawer, Settings, navigati
   assert.equal(await reviewEntry.getAttribute('aria-expanded'), 'false');
   await reviewEntry.click();
   await target.waitFor();
+  await ui.keyboard.press('Control+g');
+  await ui.getByRole('button', { name: 'slow.txt' }).click();
+  await ui.getByText('در حال بارگیری پیش‌نمایش…').waitFor();
+  await ui.keyboard.press('Escape');
+  await reviewEntry.click();
+  await target.waitFor();
+  await ui.evaluate(() => window.finishSlow(true));
+  await ui.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.ok(await target.isVisible());
+  assert.equal(await ui.getByText('Late preview content').count(), 0);
   await ui.keyboard.press('Escape');
   await target.waitFor({ state: 'hidden' });
   await ui.evaluate(() => { window.replayAndroidState = true; });
@@ -344,4 +447,85 @@ test('built compact Android UI recovers review across drawer, Settings, navigati
   await ui.waitForFunction(() => !sessionStorage.getItem('nativeRun'));
   assert.equal(await ui.evaluate(() => sessionStorage.getItem('toolCount')), '1');
   assert.equal(await ui.getByText('Turn Off ChatGPT Memory', { exact: true }).count(), 0);
+
+  const openFiles = () => ui.keyboard.press('Control+g');
+  const file = name => ui.getByRole('button', { name, exact: true });
+  const preview = ui.getByRole('region', { name: 'پیش‌نمایش فایل' });
+  const text = preview.locator('pre');
+  const more = preview.getByRole('button', { name: 'ادامه خواندن' });
+  const refresh = preview.getByRole('button', { name: 'تازه‌سازی' });
+  await openFiles();
+  await ui.getByText('فهرست پوشه ناقص است.').waitFor();
+  await file('large.txt').click();
+  await ui.evaluate(() => { window.transient = true; });
+  await more.click();
+  await preview.getByRole('alert').getByText('Temporary provider failure').waitFor();
+  await preview.getByRole('button', { name: 'تلاش دوباره' }).click();
+  await ui.waitForFunction(() => window.previewCalls.length === 3);
+  const chunk = 'é😀'.repeat(1666) + 'éé';
+  assert.equal(await text.textContent(), chunk + chunk);
+  await ui.evaluate(() => { window.deferNext = true; });
+  await more.evaluate(button => { button.click(); button.click(); });
+  await ui.waitForFunction(() => Boolean(window.completePage));
+  assert.equal(await ui.evaluate(() => window.previewCalls.length), 4);
+  assert.ok(await more.isDisabled());
+  await ui.evaluate(() => window.completePage());
+  for (let page = 3; page <= 27; page++) {
+    await more.click();
+    await ui.waitForFunction(count => window.previewCalls.length === count, page + 2);
+  }
+  assert.equal(await text.textContent(), chunk.repeat(7) + '😀\n');
+  await ui.getByText('متن قبلی پاک شد.', { exact: false }).waitFor();
+  await more.click();
+  await text.getByText('Beyond 256 KiB', { exact: false }).waitFor();
+  await preview.getByText('پایان فایل', { exact: true }).waitFor();
+  assert.equal(await more.count(), 0);
+  const calls = await ui.evaluate(() => window.previewCalls);
+  assert.deepEqual(calls.slice(0, 3).map(call => call.startColumn), [0, 10000, 10000]);
+  assert.deepEqual(calls.slice(-2).map(call => [call.startLine, call.startColumn, call.endLine]),
+    [[1, 270000, 500], [501, 0, 1000]]);
+  await ui.evaluate(() => { window.updated = true; });
+  await refresh.click();
+  await preview.getByText('Updated file').waitFor();
+  assert.deepEqual(await ui.evaluate(() => {
+    const { startLine, startColumn } = window.previewCalls.at(-1);
+    return [startLine, startColumn];
+  }), [1, 0]);
+  await ui.evaluate(() => { window.updated = false; });
+
+  await file('slow.txt').click();
+  await ui.waitForFunction(() => Boolean(window.finishSlow));
+  await file('empty.txt').click();
+  await ui.evaluate(() => window.finishSlow(false));
+  await preview.getByText('فایل خالی است').waitFor();
+  assert.equal(await preview.getByRole('alert').count(), 0);
+  assert.equal(await text.textContent(), '');
+  await file('ceiling.txt').click();
+  await preview.getByText('پایان فایل مشخص نیست.', { exact: false }).waitFor();
+  assert.equal(await more.count(), 0);
+
+  await ui.evaluate(() => { window.revoked = true; });
+  await file('large.txt').click();
+  await preview.getByRole('alert').getByText('Folder access was lost.', { exact: false }).waitFor();
+  await ui.keyboard.press('Escape');
+  await ui.evaluate(() => { window.revoked = false; });
+  await workspace.getByRole('button', { name: 'باز کردن پوشه', exact: true }).click();
+  await workspace.getByText('در حال باز کردن پوشه…').waitFor({ state: 'hidden' });
+  await openFiles();
+  assert.equal(await preview.count(), 0);
+  await file('large.txt').click();
+  await more.waitFor();
+
+  // The tool refreshes the tree in the same generation after an unrelated patch.
+  await ui.keyboard.press('Escape');
+  await composer.fill('Apply an unrelated patch');
+  await send.click();
+  await ui.getByText('"return true"', { exact: true }).waitFor();
+  await ui.getByRole('button', { name: 'تأیید همه', exact: true }).click();
+  await ui.waitForFunction(() => sessionStorage.getItem('toolCount') === '2');
+  await openFiles();
+  await more.waitFor();
+  assert.equal(await file('large.txt').getAttribute('aria-current'), 'true');
+  assert.equal(await text.textContent(), chunk);
+
 });

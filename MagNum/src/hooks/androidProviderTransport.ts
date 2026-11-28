@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
-  AndroidEffectOutcome, AndroidExecutionState, AndroidReview, AndroidReviewDecision, AndroidReviewTarget,
+  AndroidPreviewRange, AndroidPreviewWindow, AndroidEffectOutcome, AndroidExecutionState, AndroidReview, AndroidReviewDecision, AndroidReviewTarget,
   AndroidRunCheckpoint, AndroidRunCompletion, AndroidRunIdentity, AndroidTurnBinding,
   ChatMessage, EditDetail, FileNode, SessionSnapshot
 } from '../types';
@@ -27,12 +27,21 @@ type Action = {
   skill?: string;
   path?: string;
   filename?: string;
+  workspaceGeneration?: number;
+  range?: AndroidPreviewRange;
   commandId?: string;
   runId?: string;
   proposalId?: string;
   editIds?: number[];
   autoApplyPatch?: boolean;
   autoApproveCommand?: boolean;
+};
+type WorkspaceTree = { tree: FileNode[]; name: string; truncated?: boolean };
+type PreviewRequest = {
+  filename: string;
+  requestId: string;
+  workspaceGeneration: number;
+  range: AndroidPreviewRange;
 };
 type Run = {
   id: string;
@@ -162,6 +171,9 @@ export class AndroidProviderTransport implements ChatTransport {
   private workspace = '';
   private folder = '';
   private workspaceVersion = 0;
+  private treeTruncated = false;
+  private activePreview = false;
+  private pendingPreview?: PreviewRequest;
   private tools: AndroidTool[] = [];
   private workspaceBusy = false;
   private nextEditId = Date.now() * 1000;
@@ -358,7 +370,7 @@ export class AndroidProviderTransport implements ChatTransport {
     this.emit('session_loaded', { session: this.current });
     this.list();
     this.emit('android_provider_status', { status: this.access || 'checking', detail: this.statusDetail });
-    this.emit('workspace_loaded', { path: this.workspace, name: this.folder, tree: this.tree });
+    this.publishWorkspace();
     this.emit('android_workspace_status', { busy: this.workspaceBusy });
     this.emit('android_workspace_capabilities', { tools: this.tools });
     this.sendState();
@@ -498,17 +510,25 @@ export class AndroidProviderTransport implements ChatTransport {
     }
   }
 
+  private publishWorkspace() {
+    this.emit('workspace_loaded', {
+      path: this.workspace, name: this.folder, tree: this.tree,
+      truncated: this.treeTruncated, workspaceGeneration: this.workspaceVersion
+    });
+  }
+
   private async selectWorkspace(path: string) {
-    const version = ++this.workspaceVersion;
-    const { tree, name } = path
-      ? await androidAgent<{ tree: FileNode[]; name: string }>('inspect', { path })
-      : { tree: [], name: '' };
-    if (version !== this.workspaceVersion) return;
+    const { tree, name, truncated } = path
+      ? await androidAgent<WorkspaceTree>('inspect', { path })
+      : { tree: [], name: '', truncated: false };
     localStorage.setItem(workspaceKey, path);
+    ++this.workspaceVersion;
+    this.pendingPreview = undefined;
     this.workspace = path;
     this.folder = name;
     this.tree = tree;
-    this.emit('workspace_loaded', { path, tree, name });
+    this.treeTruncated = Boolean(truncated);
+    this.publishWorkspace();
   }
 
   private async changeWorkspace(action: Action) {
@@ -530,15 +550,35 @@ export class AndroidProviderTransport implements ChatTransport {
     }
   }
 
-  private async inspectFile(filename: string) {
-    const path = this.workspace;
-    if (!path) return;
-    try {
-      const { content } = await androidAgent<{ content: string }>('inspect', { path, file: filename });
-      if (this.workspace === path) this.emit('file_content', { filename, content });
-    } catch (error) {
-      this.emit('android_workspace_status', { message: errorMessage(error) });
+  private inspectFile(action: Action) {
+    const { filename, requestId, workspaceGeneration, range } = action;
+    if (!this.workspace || !filename || !requestId || !range || workspaceGeneration !== this.workspaceVersion) return;
+    this.pendingPreview = { filename, requestId, workspaceGeneration, range };
+    if (!this.activePreview) void this.readPreviews();
+  }
+
+  private async readPreviews() {
+    // Wait for the underlying IPC to settle before issuing another read.
+    // SAF providers may block and the WebView cannot cancel their streams.
+    this.activePreview = true;
+    while (this.pendingPreview && this.readyState === WebSocket.OPEN) {
+      const request = this.pendingPreview;
+      const { filename, requestId, workspaceGeneration, range } = request;
+      let result: { window: AndroidPreviewWindow } | { error: string };
+      try {
+        const window = await androidAgent<AndroidPreviewWindow>('preview', {
+          path: this.workspace, file: filename, ...range
+        });
+        result = { window };
+      } catch (error) {
+        result = { error: errorMessage(error) || 'Android could not read the file.' };
+      }
+      if (this.pendingPreview === request && workspaceGeneration === this.workspaceVersion) {
+        this.pendingPreview = undefined;
+        this.emit('android_file_preview', { filename, requestId, workspaceGeneration, ...result });
+      }
     }
+    this.activePreview = false;
   }
 
   private key(run: Run) {
@@ -903,10 +943,11 @@ export class AndroidProviderTransport implements ChatTransport {
       else this.emit('file_written', { runId: run.id, file: applied[0].file });
       if (this.workspace === run.workspace) {
         const version = this.workspaceVersion;
-        void androidAgent<{ tree: FileNode[] }>('inspect', { path: run.workspace }).then(tree => {
+        void androidAgent<WorkspaceTree>('inspect', { path: run.workspace }).then(tree => {
           if (version === this.workspaceVersion) {
             this.tree = tree.tree;
-            this.emit('workspace_loaded', { path: run.workspace, name: this.folder, tree: this.tree });
+            this.treeTruncated = Boolean(tree.truncated);
+            this.publishWorkspace();
           }
         }).catch(() => {});
       }
@@ -1129,8 +1170,8 @@ Continue the requested task with exactly one fenced JSON action.`;
       case 'close_folder':
         void this.changeWorkspace(action);
         break;
-      case 'read_file':
-        if (action.filename) void this.inspectFile(action.filename);
+      case 'preview_file':
+        this.inspectFile(action);
         break;
       case 'get_edits_detail': {
         const wanted = new Set(action.editIds || []);

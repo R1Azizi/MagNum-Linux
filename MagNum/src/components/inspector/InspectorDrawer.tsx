@@ -6,7 +6,7 @@ import {
   Activity, Diff, Terminal, FileText, Plus, PanelRight, Trash2,
   ChevronDown, ChevronRight, Check, RotateCcw, GitBranch, MoreHorizontal, X
 } from 'lucide-react';
-import { AndroidReview, RightPanelTab, FileNode, EditSummary, EditDetail, ChatMessage, DiffLineData } from '../../types';
+import { AndroidFilePreview, AndroidReview, RightPanelTab, FileNode, EditSummary, EditDetail, ChatMessage, DiffLineData } from '../../types';
 import { getFileLanguage } from '../../utils/language';
 import { Language, translations } from '../../i18n/translations';
 import { embeddedBrowser } from '../../utils/embeddedBrowser';
@@ -30,6 +30,9 @@ interface InspectorDrawerProps {
   revertedIds: number[];
   onRevertEdits?: (ids: number[]) => void;
   fileTree: FileNode[];
+  fileTreeTruncated: boolean;
+  androidPreview: AndroidFilePreview | null;
+  onPreviewAction: (action: 'continue' | 'retry' | 'refresh') => void;
   selectedFileName: string;
   selectedFileContent: string | null;
   agentStatus: string;
@@ -970,7 +973,7 @@ function AndroidReviewPanel({ review, lang, onDecision, onStop }: {
 export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   tab, inspection, openTabs = [], onSelectTab, onCloseTab, onAddTab,
   pendingPatches, editDetails = {}, onRequestEditsIds, messages, revertedIds, onRevertEdits, fileTree, selectedFileName, selectedFileContent,
-  onClose, onApprovePatch, onRejectPatch, onOpenFile,
+  onClose, onApprovePatch, onRejectPatch, onOpenFile, fileTreeTruncated, androidPreview, onPreviewAction,
   pendingCommand, onApproveCommand, onRejectCommand, lang = 'en',
   termLines, termCwd, terminalRunning, onTerminalInput, onTerminalInterrupt, onTerminalRestart,
   androidReview, onAndroidReviewDecision, androidCommandHelp, onStopRun
@@ -1147,16 +1150,38 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
         {tab === 'files' && (
           <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
             <div style={{ flex: isAndroid ? '0 0 min(190px, 40%)' : '0 0 190px', minWidth: 0, borderRight: '1px solid var(--border-subtle)', overflowY: 'auto', padding: '6px 4px' }}>
-              {isAndroid && !fileTree.length && <p>No files to display.</p>}
+              {isAndroid && !fileTree.length && <p>{t.androidNoFiles}</p>}
+              {isAndroid && fileTreeTruncated && <p role="status">{t.androidTreeTruncated}</p>}
               {fileTree.map(n => (
                 <FileTreeNode key={n.relPath} node={n} depth={0} selected={selectedFileName} onOpen={onOpenFile} />
               ))}
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
               {isAndroid ? (
-                <pre className="code-font selectable-text" style={{ margin: 0, padding: 8, overflow: 'auto', height: '100%' }}>
-                  {selectedFileContent ?? 'Tap a file to inspect'}
-                </pre>
+                androidPreview ? (
+                  <section aria-label={t.androidFilePreview} style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+                    <div style={{ padding: 8, overflowWrap: 'anywhere' }}>
+                      <strong dir="auto">{androidPreview.filename}</strong>
+                      <div>
+                        <button type="button" className="prompt-chip" disabled={androidPreview.loading} onClick={() => onPreviewAction('refresh')}>{t.androidPreviewRefresh}</button>
+                        {androidPreview.error
+                          ? <button type="button" className="prompt-chip" onClick={() => onPreviewAction('retry')}>{t.androidPreviewRetry}</button>
+                          : (androidPreview.stop === 'range' || androidPreview.stop === 'outputLimit') &&
+                            <button type="button" className="prompt-chip" disabled={androidPreview.loading} onClick={() => onPreviewAction('continue')}>{t.androidPreviewContinue}</button>}
+                      </div>
+                      {androidPreview.loading && <div role="status">{t.androidPreviewLoading}</div>}
+                      {androidPreview.error && <div role="alert" dir="auto">{androidPreview.error}</div>}
+                      {androidPreview.stop === 'eof' && <div role="status">
+                        {androidPreview.chunks.length ? t.androidPreviewEof : t.androidPreviewEmpty}
+                      </div>}
+                      {androidPreview.stop === 'scanLimit' && <div role="status">{t.androidPreviewScanLimit}</div>}
+                      {androidPreview.earlierTextDiscarded && <div>{t.androidPreviewEarlier}</div>}
+                    </div>
+                    <pre dir="ltr" className="code-font selectable-text" style={{ margin: 0, padding: 8, overflow: 'auto', flex: 1 }}>
+                      {androidPreview.chunks.join('')}
+                    </pre>
+                  </section>
+                ) : <p style={{ padding: 8 }}>{t.clickFileToInspect}</p>
               ) : <Editor
                 height="100%"
                 theme="vs-dark"

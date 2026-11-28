@@ -842,3 +842,90 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
     close(env);
   }
 });
+
+test('Android preview IPC coalesces slow reads and scopes replies to the selected folder generation', async t => {
+  const { setImmediate: flush } = require('node:timers/promises');
+  const { AndroidProviderTransport } = await import('../src/hooks/androidProviderTransport.ts');
+  const a = 'content://fixture/a', b = 'content://fixture/b';
+  let picked = a;
+  const reads = [], events = [];
+  const saved = new Map([['magnum_android_workspace', a]]);
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value)
+  } });
+  globalThis.window = { __TAURI_INTERNALS__: {
+    transformCallback: () => 1,
+    invoke: async (channel, { request }) => {
+      if (!channel.endsWith('|android_agent')) {
+        return request.operation === 'journal' ? { records: [] } : { state: 'missing' };
+      }
+      switch (request.action) {
+        case 'status': return { phase: 'released' };
+        case 'capabilities': return { tools: [] };
+        case 'inspect': return { name: request.path.at(-1), tree: [], truncated: request.path === a };
+        case 'pick_folder': return { path: picked };
+        case 'preview': {
+          const deferred = Promise.withResolvers();
+          reads.push({ request, ...deferred });
+          return deferred.promise;
+        }
+        default: assert.fail(request.action);
+      }
+    }
+  } };
+  const socket = new AndroidProviderTransport();
+  socket.onmessage = event => events.push(JSON.parse(event.data));
+  t.after(() => {
+    socket.close();
+    delete globalThis.window;
+    delete globalThis.localStorage;
+  });
+  const send = (action, fields = {}) => socket.send(JSON.stringify({ action, ...fields }));
+  const workspace = () => events.findLast(event => event.event === 'workspace_loaded');
+  const replies = () => events.filter(event => event.event === 'android_file_preview');
+  const first = { startLine: 1, endLine: 500, startColumn: 0 };
+  const next = { ...first, startColumn: 9998 };
+  const select = (filename, requestId, range = first, workspaceGeneration = workspace().workspaceGeneration) =>
+    send('preview_file', { filename, requestId, range, workspaceGeneration });
+  const pick = async path => { picked = path; send('pick_folder'); await flush(); };
+  const eof = { text: '😀\n', stop: 'eof', nextLine: null, nextColumn: null, scannedBytes: 10003 };
+
+  await flush();
+  const original = workspace().workspaceGeneration;
+  assert.equal(workspace().truncated, true);
+  select('same.txt', 'old');
+  await pick(b);
+  assert.equal(workspace().path, b);
+  select('same.txt', 'middle');
+  await pick(a);
+  assert.equal(workspace().path, a);
+  assert.notEqual(workspace().workspaceGeneration, original);
+  select('same.txt', 'stale request', first, original);
+  select('other.txt', 'superseded');
+  select('same.txt', 'latest', next);
+  assert.equal(reads.length, 1);
+  reads[0].reject(new Error('stale provider error'));
+  await flush();
+  assert.deepEqual(replies(), []);
+  assert.equal(reads.length, 2);
+  assert.deepEqual(reads[1].request, { action: 'preview', path: a, file: 'same.txt', ...next });
+  reads[1].resolve(eof);
+  await flush();
+  assert.deepEqual(replies(), [{
+    event: 'android_file_preview', filename: 'same.txt', requestId: 'latest',
+    workspaceGeneration: workspace().workspaceGeneration, window: eof
+  }]);
+
+  select('same.txt', 'revoked');
+  reads[2].reject('Folder access was lost. Open the folder again in Android’s picker.');
+  await flush();
+  assert.match(replies().at(-1).error, /Folder access was lost/);
+  const revoked = workspace().workspaceGeneration;
+  await pick(a);
+  assert.notEqual(workspace().workspaceGeneration, revoked);
+  select('same.txt', 'reselected');
+  reads[3].resolve(eof);
+  await flush();
+  assert.equal(replies().at(-1).requestId, 'reselected');
+});
