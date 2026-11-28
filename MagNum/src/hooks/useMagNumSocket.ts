@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type {
-  Attachment, ChatMessage, EditDetail, EditSummary, ExecutionState, FileNode, InspectionCapabilities,
+  AndroidExecutionState, AndroidReview, Attachment, ChatMessage, EditDetail, EditSummary, ExecutionState, FileNode, InspectionCapabilities,
   ModelProvider, RightPanelTab, RunDescriptor, SessionMeta, SessionSnapshot
 } from '../types';
 import type { AndroidTool } from './androidAgent';
@@ -10,7 +10,7 @@ import { translations, type Language } from '../i18n/translations';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { embeddedBrowser } from '../utils/embeddedBrowser';
 import { isAndroid } from '../utils/platform';
-import { AndroidProviderTransport, type ChatTransport } from './androidProviderTransport';
+import { getAndroidProviderTransport, type ChatTransport } from './androidProviderTransport';
 import {
   bindAttachmentSender, stageAttachments as stageAtts,
   unstageAttachment as unstageAtt
@@ -147,6 +147,8 @@ const [networkRetry, setNetworkRetry] = useState<{ attempt: number; max: number 
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [pendingPatches, setPendingPatches] = useState<EditSummary[]>([]);
+  const [androidReview, setAndroidReview] = useState<AndroidReview | null>(null);
+  const [androidReviewNotice, setAndroidReviewNotice] = useState('');
   const [pendingCommand, setPendingCommand] = useState<string | null>(null);
   const [editDetails, setEditDetails] = useState<Record<number, EditDetail>>({});
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
@@ -234,18 +236,27 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
       connect();
     };
 
+    const reconcileAndroid = () => {
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ action: 'get_android_execution_state' }));
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') reconcileAndroid();
+    };
+
     const connect = () => {
       let needsRestore = true;
       if (disposed) return;
       const wsUrl = wsToken
         ? `ws://127.0.0.1:${port}?token=${encodeURIComponent(wsToken)}`
         : `ws://127.0.0.1:${port}`;
-      socket = isAndroid ? new AndroidProviderTransport() : new WebSocket(wsUrl);
-      socket.onopen = () => {
+      socket = isAndroid ? getAndroidProviderTransport() : new WebSocket(wsUrl);
+      let androidRevision = -1;
+      let shownProposal: string | undefined;
+      const onOpen = () => {
         setEngineConnected(true);
         retries = 0;
         if (isAndroid) {
-          socket?.send(JSON.stringify({ action: 'get_sessions' }));
+          socket?.send(JSON.stringify({ action: 'restore_android_view' }));
           return;
         }
         const lang = localStorage.getItem('magnum_lang') === 'fa' ? 'fa' : 'en';
@@ -260,6 +271,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
         socket?.send(JSON.stringify({ action: 'get_terminal_logs' }));
         socket?.send(JSON.stringify({ action: 'get_recent_workspaces' }));
       };
+      socket.onopen = onOpen;
       socket.onmessage = (event) => {
         if (typeof event.data === 'string' && event.data.length > 16_000_000) {
           console.warn('[ws] dropped oversized payload:', event.data.length);
@@ -277,11 +289,36 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
         }
         if (data.runId && !['run_started', 'run_busy', 'runtime_busy'].includes(data.event) && data.runId !== activeRun.current) return;
         if (data.commandId && data.event !== 'terminal_echo' && data.event !== 'execution_state' && data.commandId !== activeCommand.current) return;
-        if (!activityProtocol.current && data.event !== 'execution_state' && localActivity.current?.receive(data)) {
+        if (!activityProtocol.current && data.event !== 'execution_state' && data.event !== 'android_execution_state' &&
+            !(isAndroid && ['task_finished', 'task_stopped'].includes(data.event)) &&
+            localActivity.current?.receive(isAndroid ? { ...data, android: true } : data)) {
           setInspectionRevision(value => value + 1);
         }
         const copy = translations[langRef.current];
         switch (data.event) {
+          case 'android_execution_state': {
+            const { revision, run, review, status, notice, completion, openReview } = data as AndroidExecutionState;
+            if (!isAndroid || revision < androidRevision) break;
+            androidRevision = revision;
+            if (run && localActivity.current?.reconcileAndroid(run, review, status)) {
+              setInspectionRevision(value => value + 1);
+            }
+            if (completion) {
+              if (localActivity.current?.completeAndroid(completion)) setInspectionRevision(value => value + 1);
+              if (!completion.promptSent) removeOptimisticPrompt(completion.requestId);
+            }
+            if (!run && activeRun.current) setStreamingState(null);
+            activeRun.current = run?.runId ?? null;
+            setRunId(activeRun.current);
+            setIsRunning(Boolean(run));
+            setAgentStatus(status);
+            setAndroidRunWorkspace(run?.workspace ?? { path: '', name: '' });
+            setAndroidReview(review);
+            setAndroidReviewNotice(notice);
+            if (review && openReview && shownProposal !== review.proposalId) onOpenRightTab('review');
+            shownProposal = review?.proposalId;
+            break;
+          }
           case 'execution_state': {
             const { run, session, commandId, cwd, pendingPatches, pendingCommand, captcha, capabilities } = data as ExecutionState;
             desktopProtocol.current = true;
@@ -438,9 +475,6 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
           case 'android_workspace_status':
             setAndroidWorkspaceStatus({ busy: Boolean(data.busy), message: data.message || '' });
             break;
-          case 'android_run_workspace':
-            setAndroidRunWorkspace({ path: data.path || '', name: data.name || '' });
-            break;
           case 'workspace_loaded':
             if (isAndroid) {
               setSelectedFileName('');
@@ -552,6 +586,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             break;
           case 'task_finished':
           case 'task_stopped':
+            if (isAndroid) break; // Reconcile completion and release together from Android state.
             if (desktopProtocol.current && !data.runId) break;
             activeRun.current = null;
             if (pendingRequest.current === data.requestId) pendingRequest.current = null;
@@ -566,11 +601,12 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             if (data.runId) setVerificationMessage(null);
             break;
           case 'error': {
+            if (isAndroid && data.runId && data.sessionId !== currentSessionIdRef.current) break;
             const errText = String(data.message || '');
             const now = Date.now();
             if (errText === lastErrorRef.current.text && now - lastErrorRef.current.ts < 2000) break;
             lastErrorRef.current = { text: errText, ts: now };
-            if (!desktopProtocol.current) setIsRunning(false);
+            if (!desktopProtocol.current && !activeRun.current) setIsRunning(false);
             setAgentStatus('');
             setStreamingState(null);
             setNetworkRetry(null);
@@ -777,15 +813,27 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
         reconnectTimer = setTimeout(initializeAndConnect, delay);
       };
       setWs(socket);
+      if (isAndroid && socket.readyState === WebSocket.OPEN) onOpen();
     };
+    if (isAndroid) {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      window.addEventListener('pageshow', reconcileAndroid);
+      window.addEventListener('focus', reconcileAndroid);
+    }
     initializeAndConnect();
     return () => {
       disposed = true;
       clearTimeout(reconnectTimer);
+      if (isAndroid) {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        window.removeEventListener('pageshow', reconcileAndroid);
+        window.removeEventListener('focus', reconcileAndroid);
+      }
       if (socket) {
-        socket.onmessage = null; 
+        socket.onmessage = null;
+        socket.onopen = null;
         socket.onclose = null;
-        socket.close();
+        if (!isAndroid) socket.close();
       }
     };
   }, []);
@@ -829,7 +877,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
   }, [sendAction]);
 
   const navigate = useCallback((provider: ProviderId, id: string | null) => {
-    if ((isAndroid && provider !== 'deepseek') || activeRun.current || pendingRequest.current || ws?.readyState !== WebSocket.OPEN) return;
+    if ((isAndroid ? provider !== 'deepseek' : activeRun.current || pendingRequest.current) || ws?.readyState !== WebSocket.OPEN) return;
     const session = sessions.find(item => item.id === id);
     setSelectedProvider(provider);
     selectedRef.current = provider;
@@ -851,11 +899,14 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     navigate(provider, sessions.some(s => s.id === remembered) ? remembered : null);
   };
   const newChat = () => {
-    if (activeRun.current || pendingRequest.current) return;
+    if (!isAndroid && (activeRun.current || pendingRequest.current)) return;
     localStorage.removeItem('magnum_last_chat_' + selectedProvider);
     navigate(selectedProvider, null);
   };
-  const reconnect = () => navigate(selectedProvider, currentSessionId);
+  const reconnect = () => {
+    if (isAndroid && activeRun.current) sendAction('get_android_execution_state');
+    else navigate(selectedProvider, currentSessionId);
+  };
   const accessStatus = access.status === 'ready' && currentSessionId && desktopProtocol.current
     && providersStatus[selectedProvider] === 'disconnected' ? 'disconnected' : access.status;
   const captchaRequired = selectedProvider === 'deepseek' ? verificationMessage : null;
@@ -952,7 +1003,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     }]);
     if (desktopProtocol.current) pendingRequest.current = userMsgId;
     else setIsRunning(true);
-    if (!activityProtocol.current) {
+    if (!isAndroid && !activityProtocol.current) {
       localActivity.current?.start(userMsgId, currentSessionIdRef.current, selectedProvider, activeWorkspace);
       setInspectionRevision(value => value + 1);
     }
@@ -1035,6 +1086,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     currentSessionId,
     pendingPatches,
     pendingCommand,
+    androidReview, androidReviewNotice,
     setPendingCommand,
     editDetails,
     terminalLogs,

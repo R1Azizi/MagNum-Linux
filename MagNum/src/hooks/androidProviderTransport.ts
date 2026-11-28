@@ -1,5 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { ChatMessage, EditDetail, FileNode, SessionSnapshot } from '../types';
+import type {
+  AndroidExecutionState, AndroidReview, AndroidReviewDecision, AndroidReviewTarget, AndroidRunCompletion, AndroidRunIdentity,
+  ChatMessage, EditDetail, FileNode, SessionSnapshot
+} from '../types';
 import { androidAgent, agentPrompt, editDetail, errorMessage, parseDecision, proposedEdits } from './androidAgent.ts';
 import type { AndroidTool, Decision, Edit } from './androidAgent.ts';
 
@@ -19,6 +22,8 @@ type Action = {
   path?: string;
   filename?: string;
   commandId?: string;
+  runId?: string;
+  proposalId?: string;
   editIds?: number[];
   autoApplyPatch?: boolean;
   autoApproveCommand?: boolean;
@@ -31,7 +36,13 @@ type Run = {
   cancelled: boolean;
   submitted: boolean;
   providerPending: boolean;
-  approval?: { kind: 'patch' | 'command'; respond: (approved: boolean) => void };
+  status: string;
+  reviewExpired?: boolean;
+  approval?: {
+    proposal: AndroidReview;
+    timer: ReturnType<typeof setTimeout>;
+    resolve: (outcome: AndroidReviewDecision) => void;
+  };
 };
 
 type ToolResult = {
@@ -53,6 +64,10 @@ This conversation runs in MagNum for Android. Work from the code and context the
 const storageKey = 'magnum_android_deepseek_sessions_v1';
 const workspaceKey = 'magnum_android_workspace';
 const lastChatKey = 'magnum_last_chat_deepseek';
+const reviewOwnerKey = 'magnum_android_pending_review_owner';
+const reviewTimeout = 5 * 60_000;
+const expiryMessage = 'Android approval expired after five minutes. The operation was blocked. Start a new run to try again.';
+const lostOwnerMessage = 'Android closed while waiting for review. The operation was blocked. Start a new run to try again.';
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const page = (operation: string, fields: Record<string, string | boolean> = {}) =>
   invoke<BrowserState>('plugin:android-provider|provider', { request: { operation, ...fields } });
@@ -92,14 +107,21 @@ export class AndroidProviderTransport implements ChatTransport {
   private tools: AndroidTool[] = [];
   private workspaceBusy = false;
   private nextEditId = Date.now() * 1000;
-  private pendingEdits: EditDetail[] = [];
+  private tree: FileNode[] = [];
+  private revision = 0;
+  private notice = '';
+  private completion: AndroidRunCompletion | null = null;
+  private recoveringReview = true;
 
   constructor() {
-    queueMicrotask(() => {
+    queueMicrotask(async () => {
       if (this.readyState === WebSocket.CLOSED) return;
       this.readyState = WebSocket.OPEN;
       this.onopen?.(new Event('open'));
-      void this.open(this.current);
+      await this.recoverLostReview();
+      if (this.readyState !== WebSocket.OPEN) return;
+      if (this.recoveringReview) this.report('temporary', this.notice);
+      else void this.open(this.current);
       void this.restoreWorkspace();
     });
   }
@@ -107,12 +129,67 @@ export class AndroidProviderTransport implements ChatTransport {
   close() {
     this.readyState = WebSocket.CLOSED;
     clearTimeout(this.timer);
-    this.stopRun();
+    if (this.run) this.stopRun(this.run);
   }
 
   private emit(event: string, fields: Record<string, unknown> = {}) {
     if (this.readyState !== WebSocket.OPEN) return;
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ event, ...fields }) }));
+  }
+
+  private async recoverLostReview() {
+    try {
+      const runId = localStorage.getItem(reviewOwnerKey);
+      if (runId) {
+        this.notice = lostOwnerMessage;
+        // This ID was persisted before exposing a waiting review. Native end only releases a matching slot.
+        await androidAgent('end', { runId });
+        localStorage.removeItem(reviewOwnerKey);
+      }
+    } catch {
+      this.notice = 'Android could not confirm cleanup of the interrupted review. Restart the app before retrying.';
+      this.publishState();
+      return;
+    }
+    this.recoveringReview = false;
+    if (this.notice) this.publishState();
+  }
+
+  private identity(run: Run): AndroidRunIdentity {
+    return { runId: run.id, sessionId: run.sessionId ?? null, workspace: { path: run.workspace, name: run.folder } };
+  }
+
+  private sendState(openReview = false) {
+    const state: Omit<AndroidExecutionState, 'event'> = {
+      revision: this.revision,
+      run: this.run ? this.identity(this.run) : null,
+      review: this.run?.approval?.proposal ?? null,
+      status: this.run?.status ?? '',
+      notice: this.notice,
+      completion: this.completion,
+      openReview
+    };
+    this.emit('android_execution_state', state);
+  }
+
+  private publishState(openReview = false) {
+    ++this.revision;
+    this.sendState(openReview);
+  }
+
+  private runStatus(run: Run, text: string) {
+    run.status = text;
+    this.emit('agent_status', { runId: run.id, text });
+  }
+
+  private restoreView() {
+    this.emit('session_loaded', { session: this.current });
+    this.list();
+    this.emit('android_provider_status', { status: this.access || 'checking', detail: this.statusDetail });
+    this.emit('workspace_loaded', { path: this.workspace, name: this.folder, tree: this.tree });
+    this.emit('android_workspace_status', { busy: this.workspaceBusy });
+    this.emit('android_workspace_capabilities', { tools: this.tools });
+    this.sendState();
   }
 
   private list(deletedSessionId?: string) {
@@ -246,6 +323,7 @@ export class AndroidProviderTransport implements ChatTransport {
     localStorage.setItem(workspaceKey, path);
     this.workspace = path;
     this.folder = name;
+    this.tree = tree;
     this.emit('workspace_loaded', { path, tree, name });
   }
 
@@ -279,17 +357,16 @@ export class AndroidProviderTransport implements ChatTransport {
     }
   }
 
-  private stopRun() {
-    const run = this.run;
-    if (!run || run.cancelled) return;
+  private stopRun(run: Run) {
+    if (run.cancelled || run.reviewExpired) return;
     run.cancelled = true;
-    run.approval?.respond(false);
+    this.settleReview(run, 'stopped');
     if (run.workspace) void androidAgent('stop', { runId: run.id }).catch(() => {});
-    this.emit('agent_status', { text: 'Stopping…' });
+    this.runStatus(run, 'Stopping…');
   }
 
   private async submit(run: Run, prompt: string, path: string, deepThink?: boolean) {
-    this.emit('agent_status', { text: 'Sending to DeepSeek…' });
+    this.runStatus(run, 'Sending to DeepSeek…');
     const fields = { prompt, path, ...(typeof deepThink === 'boolean' ? { deepThink } : {}) };
     let filled = await page('fill', fields);
     for (let retry = 0; retry < 4 && filled.state === 'checking_thinking' && !run.cancelled; retry++) {
@@ -317,7 +394,7 @@ export class AndroidProviderTransport implements ChatTransport {
   }
 
   private async waitForReply(run: Run, session: Session) {
-    this.emit('agent_status', { text: 'Waiting for DeepSeek…' });
+    this.runStatus(run, 'Waiting for DeepSeek…');
     let text = '';
     let stableSince = Date.now();
     const deadline = Date.now() + 180000;
@@ -337,7 +414,7 @@ export class AndroidProviderTransport implements ChatTransport {
       if (result.text !== text) {
         text = result.text;
         stableSince = Date.now();
-        if (!run.workspace && this.current === session) this.emit('agent_streaming', { text });
+        if (!run.workspace && this.current === session) this.emit('agent_streaming', { runId: run.id, text });
       }
       if (result.busy) stableSince = Date.now();
       if (Date.now() - stableSince < 3000) continue;
@@ -347,21 +424,70 @@ export class AndroidProviderTransport implements ChatTransport {
     if (!run.cancelled) throw new Error('DeepSeek did not finish a reply within three minutes. Check the conversation on its website.');
   }
 
-  private message(session: Session, text: string, fields: Partial<ChatMessage> = {}) {
+  private message(run: Run, session: Session, text: string, fields: Partial<ChatMessage> = {}) {
     const ts = Date.now();
     const reply: ChatMessage = { id: crypto.randomUUID(), role: 'agent', text, ts, timestamp: timestamp(ts), ...fields };
     session.messages.push(reply);
     session.updatedAt = new Date(ts).toISOString();
     this.save();
-    this.emit('agent_message', { ...reply, msgId: reply.id, sessionId: session.id });
+    this.emit('agent_message', { ...reply, runId: run.id, msgId: reply.id, sessionId: session.id });
   }
 
-  private review(run: Run, kind: 'patch' | 'command', fields: Record<string, unknown>) {
-    return new Promise<boolean>(resolve => {
-      run.approval = { kind, respond: resolve };
-      this.emit('agent_status', { text: kind === 'patch' ? 'Waiting for edit review…' : 'Waiting for command approval…' });
-      this.emit(`${kind}_proposed`, fields);
+  private review(run: Run, target: AndroidReviewTarget) {
+    const proposal: AndroidReview = {
+      ...this.identity(run), ...target, proposalId: crypto.randomUUID(), expiresAt: Date.now() + reviewTimeout
+    };
+    if (JSON.stringify(proposal).length > 4_000_000) throw new Error('The Android operation was too large to display for review and was blocked.');
+    // Persist only the waiting owner's ID. A new WebView can release it, but cannot recover approval authority.
+    try {
+      localStorage.setItem(reviewOwnerKey, run.id);
+    } catch {
+      throw new Error('Android could not record the review owner. The operation was blocked.');
+    }
+    return new Promise<AndroidReviewDecision>(resolve => {
+      const timer = setTimeout(() => {
+        if (this.run === run && run.approval?.proposal === proposal) this.settleReview(run, 'expired');
+      }, Math.max(0, proposal.expiresAt - Date.now()));
+      run.approval = { proposal, timer, resolve };
+      run.status = target.kind === 'patch' ? 'Waiting for edit review…' : 'Waiting for command approval…';
+      this.notice = '';
+      this.publishState(true);
     });
+  }
+
+  private expireReview() {
+    const run = this.run;
+    const proposal = run?.approval?.proposal;
+    if (run && proposal && Date.now() >= proposal.expiresAt) this.settleReview(run, 'expired');
+  }
+
+  private settleReview(run: Run, decision: AndroidReviewDecision) {
+    const approval = run.approval;
+    if (!approval) return;
+    // Consume the proposal before notifying listeners or resuming the agent.
+    run.approval = undefined;
+    clearTimeout(approval.timer);
+    if (decision === 'approved') {
+      try {
+        // After this point native execution may start. Cold recovery must never replay it.
+        if (localStorage.getItem(reviewOwnerKey) !== run.id) throw new Error('Review owner changed');
+        localStorage.removeItem(reviewOwnerKey);
+      } catch {
+        decision = 'stopped';
+        this.notice = 'Android could not confirm approval ownership. The operation was blocked.';
+        run.cancelled = true;
+      }
+    }
+    if (decision === 'expired') {
+      run.reviewExpired = true;
+      this.notice = expiryMessage;
+    }
+    if (decision === 'rejected') this.notice = approval.proposal.kind === 'patch' ? 'The edit was declined.' : 'The command was declined.';
+    run.status = decision === 'stopped' ? 'Stopping…' : decision === 'expired' ? 'Approval expired' : 'Processing review decision…';
+    const { proposalId, kind } = approval.proposal;
+    this.emit('android_review_settled', { runId: run.id, proposalId, kind, decision, message: this.notice });
+    this.publishState();
+    approval.resolve(decision);
   }
 
   private async useTool(run: Run, session: Session, decision: Decision, settings: Action): Promise<ToolResult> {
@@ -370,30 +496,31 @@ export class AndroidProviderTransport implements ChatTransport {
     const edits = proposedEdits(decision);
     const command = action === 'execute_command' && typeof params.command === 'string' ? params.command : '';
     const target = command || edits[0]?.file || params.file || params.path || params.query || (Array.isArray(params.files) ? params.files.join(', ') : '');
-    if (edits.length && !settings.autoApplyPatch) {
-      this.pendingEdits = edits.map(edit => editDetail(++this.nextEditId, edit, 'pending'));
-      this.emit('edits_detail', { edits: this.pendingEdits });
-      const approved = await this.review(run, 'patch', { summaries: this.pendingEdits });
-      run.approval = undefined;
-      this.pendingEdits = [];
-      this.emit('patch_result', { success: approved && !run.cancelled });
-      if (!approved || run.cancelled) return { success: false, error: 'The user declined or stopped the edit.' };
+    // Keep the serialized native payload private to this turn, independent of navigation and UI state.
+    const tool = { ...params, action };
+    let reviewed: AndroidReviewDecision | undefined;
+    if ((action === 'patch_file' || action === 'create_file') && !settings.autoApplyPatch) {
+      if (!edits.length) return { success: false, error: 'The edit could not be displayed for review and was blocked.' };
+      reviewed = await this.review(run, {
+        kind: 'patch', operation: action, edits: edits.map(({ file, search, replace }) => ({ file, search, replace }))
+      });
+    } else if (action === 'execute_command' && !settings.autoApproveCommand) {
+      if (!command.trim()) return { success: false, error: 'The command was empty and was blocked.' };
+      reviewed = await this.review(run, { kind: 'command', command });
     }
-    if (command && !settings.autoApproveCommand) {
-      const approved = await this.review(run, 'command', { command });
-      run.approval = undefined;
-      this.emit('command_result', { success: approved && !run.cancelled });
-      if (!approved || run.cancelled) return { success: false, error: 'The user declined or stopped the command.' };
-    }
-    this.emit('tool_started', { action, target, sessionId: session.id });
+    if (reviewed === 'expired') throw new Error(expiryMessage);
+    if (reviewed === 'rejected') return { success: false, error: this.notice };
+    if (run.cancelled) return { success: false, error: 'The Android run was stopped.' };
+    this.emit('tool_started', { runId: run.id, action, target, sessionId: session.id });
     const label = `${action.replace(/_/g, ' ')}${target ? ` · ${target}` : ''}`;
-    this.emit('agent_status', { text: label });
+    this.runStatus(run, label);
+    if (run.cancelled) return { success: false, error: 'The Android run was stopped.' };
     if (command) this.emit('terminal_echo', { commandId: run.id, command, cwd: run.folder });
     let result: ToolResult;
     try {
-      result = await androidAgent<ToolResult>('tool', {
-        runId: run.id, tool: { ...params, action }
-      }, output => this.emit('terminal_live_output', { ...output, commandId: run.id }));
+      result = run.cancelled ? { success: false, error: 'The Android run was stopped.' }
+        : await androidAgent<ToolResult>('tool', { runId: run.id, tool },
+          output => this.emit('terminal_live_output', { ...output, commandId: run.id }));
     } catch (error) {
       result = { success: false, error: errorMessage(error) };
       if (command) this.emit('terminal_live_output', { line: result.error, isErr: true, commandId: run.id });
@@ -402,25 +529,28 @@ export class AndroidProviderTransport implements ChatTransport {
       this.emit('terminal_exit', { commandId: run.id, code: result.exitCode, status: result.status || 'failed' });
       this.emit('terminal_prompt', { commandId: run.id, cwd: this.folder });
     }
-    this.emit('tool_result', { ...result, action, target, sessionId: session.id,
+    this.emit('tool_result', { ...result, runId: run.id, action, target, sessionId: session.id,
       status: result.status || (result.success === false ? 'failed' : 'completed'), message: result.error || result.message });
     const applied: Edit[] = result.details?.flatMap(detail => detail.edit ? [{ file: detail.file, ...detail.edit }] : [])
       || (action === 'create_file' && result.success ? edits : []);
     const details = applied.map(edit => editDetail(++this.nextEditId, edit, 'applied'));
     if (details.length) {
       session.editDetails = [...(session.editDetails || []), ...details];
-      if (result.details) this.emit('patch_applied', { details: result.details });
-      else this.emit('file_written', { file: applied[0].file });
+      if (result.details) this.emit('patch_applied', { runId: run.id, details: result.details });
+      else this.emit('file_written', { runId: run.id, file: applied[0].file });
       if (this.workspace === run.workspace) {
         const version = this.workspaceVersion;
         const tree = await androidAgent<{ tree: FileNode[] }>('inspect', { path: run.workspace }).catch(() => undefined);
-        if (tree && version === this.workspaceVersion) this.emit('workspace_loaded', { path: run.workspace, name: this.folder, tree: tree.tree });
+        if (tree && version === this.workspaceVersion) {
+          this.tree = tree.tree;
+          this.emit('workspace_loaded', { path: run.workspace, name: this.folder, tree: this.tree });
+        }
       }
     }
     const note = command
       ? `Executing command: ${command} · ${result.status || 'failed'}${result.exitCode == null ? '' : ` (exit ${result.exitCode})`}`
       : result.error || result.message || label;
-    this.message(session, note, { action, command: command || undefined, file: edits[0]?.file,
+    this.message(run, session, note, { action, command: command || undefined, file: edits[0]?.file,
       files: Array.isArray(params.files) ? params.files.filter(file => typeof file === 'string') : undefined,
       edits: details.map(({ id, file, added, deleted, status }) => ({ id, file, added, deleted, status })) });
     return result;
@@ -433,9 +563,10 @@ export class AndroidProviderTransport implements ChatTransport {
       this.emit('error', { message: 'Android provider chat accepts up to 65,000 characters of plain text.' });
       return;
     }
-    if (this.workspaceBusy) {
+    if (this.workspaceBusy || this.recoveringReview) {
       this.emit('session_access', { status: this.access, detail: this.statusDetail, requestId: action.requestId });
-      this.emit('error', { message: 'Wait for the folder to finish opening before sending.' });
+      this.emit('error', { message: this.recoveringReview ? this.notice || 'Wait for Android review cleanup before sending.'
+        : 'Wait for the folder to finish opening before sending.' });
       return;
     }
     if (this.run || this.access !== 'ready' || (action.sessionId || undefined) !== this.current?.id) {
@@ -444,13 +575,18 @@ export class AndroidProviderTransport implements ChatTransport {
       return;
     }
 
-    const run: Run = { id: crypto.randomUUID(), workspace: this.workspace, folder: this.folder, cancelled: false, submitted: false, providerPending: false };
+    const run: Run = {
+      id: crypto.randomUUID(), workspace: this.workspace, folder: this.folder, sessionId: this.current?.id,
+      cancelled: false, submitted: false, providerPending: false, status: 'Preparing run…'
+    };
     this.run = run;
     clearTimeout(this.timer);
-    this.emit('android_run_workspace', { path: run.workspace, name: run.folder });
+    this.notice = '';
+    this.completion = null;
+    this.publishState();
     let session = this.current;
     const viewVersion = this.viewVersion;
-    let failure = false;
+    let failure: string | undefined;
     try {
       if (run.workspace) {
         await androidAgent('begin', { runId: run.id, path: run.workspace });
@@ -478,6 +614,7 @@ ${prompt}`;
       run.sessionId = session.id;
       const viewingThisRun = this.viewVersion === viewVersion;
       if (viewingThisRun) this.current = session;
+      this.publishState();
       this.save();
       if (viewingThisRun || this.current === session) this.emit('session_loaded', { session });
       let retries = 0;
@@ -485,12 +622,12 @@ ${prompt}`;
         const reply = await this.waitForReply(run, session);
         if (!reply || run.cancelled) return;
         if (!run.workspace) {
-          this.message(session, reply.text);
+          this.message(run, session, reply.text);
           return;
         }
         const decision = parseDecision(reply.code, reply.rawText, reply.text);
         if (decision?.action === 'finish' && typeof decision.params.summary === 'string' && decision.params.summary.trim()) {
-          this.message(session, decision.params.summary, { action: 'finish' });
+          this.message(run, session, decision.params.summary, { action: 'finish' });
           return;
         }
         let followup: string;
@@ -509,26 +646,46 @@ Continue the requested task with exactly one fenced JSON action.`;
       }
       if (!run.cancelled) throw new Error('The Android agent reached the 30-turn limit.');
     } catch (error) {
-      failure = true;
-      if (!run.cancelled) this.emit('error', { message: errorMessage(error) });
+      failure = errorMessage(error);
+      if (!run.cancelled && failure !== expiryMessage) this.emit('error', { runId: run.id, sessionId: run.sessionId ?? null, message: failure });
     } finally {
       if (!run.submitted) this.emit('session_access', { status: this.access, detail: this.statusDetail, requestId: action.requestId });
       if (run.providerPending) await page('stop').catch(() => {});
-      if (run.workspace) await androidAgent('end', { runId: run.id }).catch(() => {});
+      if (run.workspace) {
+        try {
+          await androidAgent('end', { runId: run.id });
+          if (localStorage.getItem(reviewOwnerKey) === run.id) localStorage.removeItem(reviewOwnerKey);
+        } catch {
+          failure ||= 'Android could not confirm run cleanup. Restart the app before retrying.';
+          this.notice = failure;
+        }
+      }
+      const completion: AndroidRunCompletion = {
+        runId: run.id, requestId: action.requestId, promptSent: run.submitted,
+        outcome: run.cancelled ? 'stopped' : failure ? 'failed' : 'completed', message: failure || this.notice || undefined
+      };
       this.run = undefined;
-      this.emit('android_run_workspace');
-      this.emit(run.cancelled ? 'task_stopped' : 'task_finished', { outcome: failure ? 'failed' : 'completed' });
-      if (this.viewVersion !== viewVersion && this.current !== session && this.readyState === WebSocket.OPEN) {
-        void this.open(this.current, this.navigationId);
-      } else {
-        void this.check(this.viewVersion);
+      this.completion = completion;
+      this.emit(run.cancelled ? 'task_stopped' : 'task_finished', { ...completion });
+      this.publishState();
+      if (!this.run && this.readyState === WebSocket.OPEN) {
+        if (this.viewVersion !== viewVersion && this.current !== session) void this.open(this.current, this.navigationId);
+        else void this.check(this.viewVersion);
       }
     }
   }
 
   send(raw: string) {
+    if (this.readyState !== WebSocket.OPEN) return;
     const action: Action = JSON.parse(raw);
+    this.expireReview();
     switch (action.action) {
+      case 'restore_android_view':
+        this.restoreView();
+        break;
+      case 'get_android_execution_state':
+        this.sendState();
+        break;
       case 'get_sessions':
         this.list();
         break;
@@ -564,7 +721,7 @@ Continue the requested task with exactly one fenced JSON action.`;
         break;
       case 'get_edits_detail': {
         const wanted = new Set(action.editIds || []);
-        const details = [...(this.current?.editDetails || []), ...this.pendingEdits];
+        const details = this.current?.editDetails || [];
         this.emit('edits_detail', { edits: details.filter(edit => wanted.has(edit.id)) });
         break;
       }
@@ -572,16 +729,29 @@ Continue the requested task with exactly one fenced JSON action.`;
       case 'reject_patch':
       case 'approve_command':
       case 'reject_command': {
-        const approval = this.run?.approval;
-        if (approval && action.action.endsWith(approval.kind)) approval.respond(action.action.startsWith('approve'));
+        const run = this.run;
+        const proposal = run?.approval?.proposal;
+        if (run && !run.cancelled && proposal && action.runId === proposal.runId &&
+            action.proposalId === proposal.proposalId && action.action.endsWith(proposal.kind)) {
+          this.settleReview(run, action.action.startsWith('approve') ? 'approved' : 'rejected');
+        } else {
+          this.sendState();
+        }
         break;
       }
       case 'terminal_interrupt':
-        if (action.commandId === this.run?.id) this.stopRun();
+        if (this.run && action.commandId === this.run.id) this.stopRun(this.run);
         break;
       case 'stop_task':
-        this.stopRun();
+        if (this.run && action.runId === this.run.id) this.stopRun(this.run);
         break;
     }
   }
+}
+
+// The owner outlives React subscriptions in the same WebView. A new WebView starts with no live authority.
+let androidTransport: AndroidProviderTransport | undefined;
+export function getAndroidProviderTransport() {
+  if (!androidTransport || androidTransport.readyState === WebSocket.CLOSED) androidTransport = new AndroidProviderTransport();
+  return androidTransport;
 }

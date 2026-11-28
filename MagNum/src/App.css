@@ -257,6 +257,39 @@ body, html, #root {
   flex: 1 1 160px;
 }
 
+.android-review-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.android-review-target {
+  overflow: auto;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+
+.android-review-panel pre {
+  white-space: pre-wrap;
+  padding: 8px;
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+
+.android-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.android-review-actions button {
+  min-height: 44px;
+}
+
 .android-browser-panel {
   display: flex;
   flex-direction: column;

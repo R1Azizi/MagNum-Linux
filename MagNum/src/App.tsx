@@ -142,6 +142,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     currentSessionId,
     pendingPatches,
     pendingCommand,
+    androidReview, androidReviewNotice,
     editDetails,
     terminalLogs,
     patchHistory,
@@ -282,6 +283,21 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
   onDiagnose={() => sendAction('diagnose')}
   lang={language}
 />
+
+      {isAndroid && (androidReview || androidReviewNotice) && (
+        <div className="mobile-provider-status" dir={language === 'fa' ? 'rtl' : 'ltr'}>
+          {androidReview && (
+            <button className="prompt-chip" aria-expanded={!isSettingsOpen && rightPanelTab === 'review'}
+              onClick={() => {
+                setIsSettingsOpen(false);
+                openRightTab('review');
+              }}>
+              {t.reviewPending}
+            </button>
+          )}
+          {androidReviewNotice && <p role="status" dir="auto">{androidReviewNotice}</p>}
+        </div>
+      )}
 
       {isSettingsOpen ? (
         <SettingsView
@@ -493,7 +509,11 @@ isRunning={isRunning}
             messages={messages}
             revertedIds={revertedEditIds}
             onRevertEdits={isAndroid ? undefined : ids => sendAction('revert_edits', { editIds: ids })}
-            androidRunWorkspace={androidRunWorkspace.name}
+            androidReview={androidReview}
+            onAndroidReviewDecision={(review, approved) => sendAction(
+              `${approved ? 'approve' : 'reject'}_${review.kind}`,
+              { runId: review.runId, proposalId: review.proposalId }
+            )}
             androidCommandHelp={androidTools?.find(tool => tool.action === 'execute_command')?.description}
             onStopRun={() => sendAction('stop_task', { runId })}
             terminalLogs={terminalLogs}

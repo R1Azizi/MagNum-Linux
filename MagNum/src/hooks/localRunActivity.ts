@@ -1,8 +1,8 @@
-import { ModelProvider, RunActivity, RunActivityEvent } from '../types';
+import type { AndroidReview, AndroidRunCompletion, AndroidRunIdentity, ModelProvider, RunActivity, RunActivityEvent } from '../types';
 
 // Legacy engines send tool events without the desktop history protocol.
 const storageKey = 'magnum_local_run_activity';
-type LocalRun = RunActivity & { sessionId: string | null };
+type LocalRun = RunActivity & { sessionId: string | null; pendingProposalId?: string };
 
 function restore(): LocalRun[] {
   try {
@@ -34,6 +34,49 @@ export class LocalRunActivity {
     this.save();
   }
 
+  reconcileAndroid(identity: AndroidRunIdentity, review: AndroidReview | null, status: string) {
+    let changed = false;
+    if (this.active?.runId !== identity.runId) {
+      const saved = this.runs.find(run => run.runId === identity.runId);
+      if (saved) {
+        this.active = saved;
+        saved.endedAt = saved.outcome = null;
+      } else {
+        this.start(identity.runId, identity.sessionId, 'deepseek', identity.workspace.path);
+      }
+      changed = true;
+    }
+    const run = this.active!;
+    if (run.sessionId !== identity.sessionId || run.pendingProposalId !== review?.proposalId) {
+      run.sessionId = identity.sessionId;
+      run.pendingProposalId = review?.proposalId;
+      if (review) {
+        this.receive({
+          event: `${review.kind}_proposed`,
+          command: review.kind === 'command' ? review.command : review.edits.map(edit => edit.file).join(', ')
+        });
+      }
+      changed = true;
+    }
+    if (status && run.step !== status) {
+      run.step = status.slice(0, 1000);
+      changed = true;
+    }
+    if (changed) this.save();
+    return changed;
+  }
+
+  completeAndroid(completion: AndroidRunCompletion) {
+    if (this.active?.runId !== completion.runId) {
+      const saved = this.runs.find(run => run.runId === completion.runId && run.outcome === 'interrupted');
+      if (!saved) return false;
+      Object.assign(saved, { outcome: completion.outcome, step: completion.message || '', endedAt: Date.now() });
+      this.save();
+      return true;
+    }
+    return this.end(completion.outcome, completion.message || '');
+  }
+
   end(outcome: NonNullable<RunActivity['outcome']>, step: string) {
     if (!this.active) return false;
     Object.assign(this.active, { outcome, step: step.slice(0, 1000), endedAt: Date.now() });
@@ -53,7 +96,7 @@ export class LocalRunActivity {
 
   receive(data: Record<string, any>) {
     const run = this.active;
-    if (!run || (run.sessionId && data.sessionId && data.sessionId !== run.sessionId)) return false;
+    if (!run || (data.android && data.runId && data.runId !== run.runId) || (run.sessionId && data.sessionId && data.sessionId !== run.sessionId)) return false;
     const text = (value: unknown) => typeof value === 'string' ? value.slice(0, 1000) : undefined;
     const add = (fields: Omit<RunActivityEvent, 'id' | 'ts'>) => {
       const id = (run.events[run.events.length - 1]?.id || 0) + 1;
@@ -63,7 +106,7 @@ export class LocalRunActivity {
     };
     switch (data.event) {
       case 'sessions_list':
-        if (run.sessionId || typeof data.currentSessionId !== 'string') return false;
+        if (data.android || run.sessionId || typeof data.currentSessionId !== 'string') return false;
         run.sessionId = data.currentSessionId;
         break;
       case 'run_step':
@@ -88,6 +131,12 @@ export class LocalRunActivity {
       case 'file_written':
         add({ type: 'file_edit', target: text(data.file), message: 'File written' });
         break;
+      case 'android_review_settled':
+        if (run.pendingProposalId !== data.proposalId) return false;
+        run.pendingProposalId = undefined;
+        add({ type: 'approval', action: data.kind === 'command' ? 'execute_command' : 'patch_file',
+          status: text(data.decision), message: text(data.message) });
+        break;
       case 'command_result':
       case 'patch_result':
         add({ type: 'approval', action: data.event === 'command_result' ? 'execute_command' : 'patch_file',
@@ -101,7 +150,8 @@ export class LocalRunActivity {
         break;
       case 'error':
         add({ type: 'error', message: text(data.message) });
-        return this.end('failed', text(data.message) || 'Run failed');
+        if (!data.android) return this.end('failed', text(data.message) || 'Run failed');
+        break;
       case 'task_finished':
         return this.end(data.outcome === 'failed' ? 'failed' : 'completed', text(data.summary) || '');
       case 'task_stopped':

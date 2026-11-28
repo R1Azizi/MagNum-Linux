@@ -263,14 +263,15 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
     await client.until(() => client.events.filter(event => event.event === 'android_workspace_status').length === statusCount + 2);
     assert.equal(saved.get('magnum_android_workspace'), project);
     client.send({ action: 'send_prompt', prompt: 'Fix the addition test', sessionId: reply.sessionId, autoApproveCommand: true });
-    await client.until(event => event.event === 'patch_proposed');
+    const { review } = await client.until(event => event.event === 'android_execution_state' && event.review?.kind === 'patch');
+    assert.deepEqual(review.workspace, { name: 'project', path: project });
     assert.deepEqual(seenTools, ['read_files']);
     picked = other;
     client.send({ action: 'pick_folder' });
     await client.until(event => event.event === 'workspace_loaded' && event.path === other);
     client.send({ action: 'new_chat' });
     await client.until(event => event.event === 'android_provider_status' && event.status === 'busy');
-    client.send({ action: 'approve_patch' });
+    client.send({ action: 'approve_patch', runId: review.runId, proposalId: review.proposalId });
     await client.until(event => event.event === 'terminal_live_output' && event.line === 'PASS: addition');
     const exit = await client.until(event => event.event === 'terminal_exit');
     assert.equal(exit.code, 0);
@@ -278,9 +279,208 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
     assert.equal(finish.sessionId, reply.sessionId);
     assert.equal(finish.text, 'Fixed and verified addition.');
     assert.deepEqual(seenTools, ['read_files', 'patch_file', 'execute_command']);
+    await client.until(event => event.event === 'task_finished' && event.runId === review.runId);
   } finally {
     client.socket.close();
     delete globalThis.window;
     delete globalThis.localStorage;
+  }
+});
+
+test('Android approval identities, resync, expiry, cancellation and cleanup are scoped to the live owner', async t => {
+  const { setImmediate: flush } = require('node:timers/promises');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  const folder = 'content://fixture/review';
+  const ownerKey = 'magnum_android_pending_review_owner';
+  const saved = new Map([['magnum_android_workspace', folder], [ownerKey, 'lost-owner']]);
+  const chat = '/a/chat/s/review';
+  const edits = [{ file: 'one.lua', search: 'return false', replace: 'return true' }];
+  const command = { action: 'execute_command', params: { command: 'lua test.lua' } };
+  const patch = { action: 'patch_file', params: { patches: edits } };
+  const finish = { action: 'finish', params: { summary: 'Finished' } };
+  const nativeTools = [], ended = [];
+  let turns = [], submitted = 0, currentPath = '/', nativeRun = 'lost-owner';
+  let releaseEnd;
+  let holdEnd = false;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: key => saved.get(key) ?? null,
+      setItem: (key, value) => saved.set(key, value),
+      removeItem: key => saved.delete(key)
+    }
+  });
+  globalThis.window = { __TAURI_INTERNALS__: {
+    transformCallback: () => 1,
+    invoke: async (channel, { request }) => {
+      if (channel === 'plugin:android-provider|provider') {
+        switch (request.operation) {
+          case 'navigate': currentPath = request.path; return;
+          case 'status': return { state: 'ready', path: currentPath === '/' ? undefined : currentPath };
+          case 'fill': return { state: 'filled' };
+          case 'submit': currentPath = chat; submitted++; return { state: 'submitted', path: chat };
+          case 'poll': return { state: 'reply', path: chat, text: JSON.stringify(turns[submitted - 1]) };
+          default: assert.fail(request.operation);
+        }
+      }
+      switch (request.action) {
+        case 'capabilities': return { tools: [patch, command] };
+        case 'inspect': return { name: 'review', tree: [] };
+        case 'begin':
+          assert.equal(request.path, folder);
+          assert.equal(nativeRun, undefined);
+          nativeRun = request.runId;
+          return {};
+        case 'stop': assert.equal(request.runId, nativeRun); return {};
+        case 'end':
+          assert.equal(request.runId, nativeRun);
+          if (holdEnd) await new Promise(resolve => { releaseEnd = resolve; });
+          ended.push(request.runId);
+          nativeRun = undefined;
+          return {};
+        case 'tool':
+          assert.equal(request.runId, nativeRun);
+          nativeTools.push(request.tool);
+          return { success: false, status: 'failed', error: 'Native tool failed after valid approval' };
+        default: assert.fail(request.action);
+      }
+    }
+  } };
+  const { AndroidProviderTransport } = await import('../src/hooks/androidProviderTransport.ts');
+  const owner = new AndroidProviderTransport();
+  t.after(() => {
+    owner.close();
+    delete globalThis.localStorage;
+    delete globalThis.window;
+  });
+  const events = [];
+  let dropped = 0;
+  let dropReview = false;
+  const receive = raw => {
+    const event = JSON.parse(raw.data);
+    if (dropReview && event.openReview) dropped++;
+    else events.push(event);
+  };
+  owner.onmessage = receive;
+  const send = action => owner.send(JSON.stringify(action));
+  const sync = () => send({ action: 'get_android_execution_state' });
+  const state = () => events.findLast(e => e.event === 'android_execution_state');
+  const settled = id => events.filter(e => e.event === 'android_review_settled' && e.proposalId === id).map(e => e.decision);
+  const final = id => events.filter(e => ['task_finished', 'task_stopped'].includes(e.event) && e.runId === id);
+  const sendDecision = (review, verb = 'approve') => send({
+    action: `${verb}_${review.kind}`, runId: review.runId, proposalId: review.proposalId
+  });
+  const until = async check => {
+    for (let tick = 0; tick < 24; tick++) {
+      await flush();
+      if (check()) return;
+      t.mock.timers.tick(750);
+    }
+    assert.fail('Timed out waiting for Android approval protocol');
+  };
+  const start = async (...replyTurns) => {
+    submitted = 0;
+    turns = replyTurns;
+    send({ action: 'send_prompt', prompt: 'Exercise review', sessionId: state().run?.sessionId || currentSessionId() });
+    const { runId } = state().run;
+    await until(() => state().review?.runId === runId || dropped > 0 && dropReview);
+    return runId;
+  };
+  const currentSessionId = () => events.findLast(e => e.event === 'session_loaded')?.session?.id;
+
+  await until(() => events.some(e => e.event === 'workspace_loaded' && e.path === folder));
+  assert.deepEqual(ended, ['lost-owner']);
+  assert.match(state().notice, /closed while waiting for review/);
+  assert.equal(state().review, null);
+  assert.equal(saved.has(ownerKey), false);
+  send({ action: 'approve_command', runId: 'lost-owner', proposalId: 'lost-proposal' });
+  assert.deepEqual(nativeTools, []);
+
+  for (const tool of [patch, command]) {
+    dropReview = true;
+    dropped = 0;
+    const runId = await start(tool, tool, finish);
+    assert.equal(dropped, 1);
+    assert.equal(state().review, null);
+    // The same owner can answer a new subscriber after losing the original proposal event.
+    owner.onmessage = null;
+    owner.onmessage = receive;
+    send({ action: 'restore_android_view' });
+    dropReview = false;
+    const first = state().review;
+    assert.equal(state().openReview, false);
+    assert.equal(first.runId, runId);
+    assert.deepEqual(first.workspace, { path: folder, name: 'review' });
+    assert.equal(first.sessionId, currentSessionId());
+    if (tool === command) assert.equal(first.command, tool.params.command);
+    else assert.deepEqual(first.edits, edits);
+    const before = nativeTools.length;
+    send({ action: `approve_${first.kind}`, runId });
+    sendDecision({ ...first, runId: 'other-owner' });
+    sendDecision({ ...first, kind: first.kind === 'command' ? 'patch' : 'command' });
+    assert.equal(state().review.proposalId, first.proposalId);
+    assert.deepEqual(settled(first.proposalId), []);
+    sendDecision(first, 'reject');
+    sendDecision(first);
+    await until(() => state().review?.runId === runId && state().review.proposalId !== first.proposalId);
+    assert.equal(nativeTools.length, before);
+    assert.deepEqual(settled(first.proposalId), ['rejected']);
+    const second = state().review;
+    sendDecision(first);
+    sendDecision(first, 'reject');
+    assert.equal(state().review.proposalId, second.proposalId);
+    sendDecision(second);
+    sendDecision(second);
+    sendDecision(second, 'reject');
+    await until(() => final(runId).length);
+    assert.deepEqual(settled(second.proposalId), ['approved']);
+    assert.deepEqual(nativeTools.slice(before), [{ ...tool.params, action: tool.action }]);
+    assert.ok(events.some(e => e.event === 'tool_result' && e.runId === runId && e.success === false));
+    assert.equal(final(runId).length, 1);
+    assert.equal(ended.filter(id => id === runId).length, 1);
+  }
+
+  for (const mode of ['stop-first', 'approve-then-stop', 'expired-resume', 'expired-click', 'expiry-timer', 'invalid-owner']) {
+    holdEnd = true;
+    const before = nativeTools.length;
+    const runId = await start(command, finish);
+    const review = state().review;
+    send({ action: 'stop_task', runId: 'stale-run' });
+    assert.equal(state().review.proposalId, review.proposalId);
+    if (mode.startsWith('expired')) {
+      // Move wall time independently of timer callbacks to simulate Android suspension.
+      t.mock.timers.setTime(review.expiresAt);
+      if (mode === 'expired-resume') sync();
+      else sendDecision(review);
+      assert.match(state().notice, /approval expired/);
+    } else if (mode === 'expiry-timer') {
+      t.mock.timers.tick(300_000);
+    } else if (mode === 'invalid-owner') {
+      saved.delete(ownerKey);
+      sendDecision(review);
+      assert.match(state().notice, /could not confirm approval ownership/);
+    } else {
+      if (mode === 'approve-then-stop') sendDecision(review);
+      send({ action: 'stop_task', runId });
+      send({ action: 'stop_task', runId });
+    }
+    sendDecision(review);
+    if (mode.includes('expir')) send({ action: 'stop_task', runId });
+    await until(() => releaseEnd);
+    sync();
+    assert.equal(state().review, null);
+    assert.equal(state().run.runId, runId);
+    assert.equal(final(runId).length, 0);
+    assert.equal(nativeTools.length, before);
+    const expected = mode === 'approve-then-stop' ? 'approved' : mode.includes('expir') ? 'expired' : 'stopped';
+    assert.deepEqual(settled(review.proposalId), [expected]);
+    holdEnd = false;
+    releaseEnd();
+    releaseEnd = undefined;
+    await until(() => final(runId).length);
+    assert.equal(final(runId).length, 1);
+    assert.equal(final(runId)[0].outcome, expected === 'expired' ? 'failed' : 'stopped');
+    assert.equal(state().run, null);
+    assert.equal(saved.has(ownerKey), false);
   }
 });

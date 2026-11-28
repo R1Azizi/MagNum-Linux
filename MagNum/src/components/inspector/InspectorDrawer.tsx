@@ -6,7 +6,7 @@ import {
   Activity, Diff, Terminal, FileText, Plus, PanelRight, Trash2,
   ChevronDown, ChevronRight, Check, RotateCcw, GitBranch, MoreHorizontal, X
 } from 'lucide-react';
-import { RightPanelTab, FileNode, EditSummary, EditDetail, ChatMessage, DiffLineData } from '../../types';
+import { AndroidReview, RightPanelTab, FileNode, EditSummary, EditDetail, ChatMessage, DiffLineData } from '../../types';
 import { getFileLanguage } from '../../utils/language';
 import { Language, translations } from '../../i18n/translations';
 import { embeddedBrowser } from '../../utils/embeddedBrowser';
@@ -50,7 +50,8 @@ interface InspectorDrawerProps {
   onTerminalInput: (text: string) => void;
   onTerminalInterrupt: () => void;
   terminalRunning: boolean;
-  androidRunWorkspace?: string;
+  androidReview?: AndroidReview | null;
+  onAndroidReviewDecision: (review: AndroidReview, approved: boolean) => void;
   androidCommandHelp?: string;
   onStopRun?: () => void;
   onTerminalRestart: () => void;
@@ -925,13 +926,54 @@ const LiveTerminalPanel: React.FC<{
   );
 };
 
+function AndroidReviewPanel({ review, lang, onDecision, onStop }: {
+  review: AndroidReview;
+  lang: Language;
+  onDecision: (review: AndroidReview, approved: boolean) => void;
+  onStop?: () => void;
+}) {
+  const t = translations[lang];
+  const creating = review.kind === 'patch' && review.operation === 'create_file';
+  return (
+    <section className="android-review-panel" aria-label={t.reviewPending} dir={lang === 'fa' ? 'rtl' : 'ltr'}>
+      <div className="android-review-target">
+        <h3>{review.kind === 'command' ? t.commandPendingLabel : creating ? t.reviewCreateFile : t.reviewPatchFiles}</h3>
+        <p dir="auto">{t.reviewWorkspace(review.workspace.name)}</p>
+        <code dir="ltr" className="selectable-text">{review.workspace.path}</code>
+        {review.kind === 'command' ? (
+          <pre dir="ltr" className="selectable-text">$ {review.command}</pre>
+        ) : review.edits.map(({ file, search, replace }, index) => (
+          <div key={index}>
+            <h4 dir="auto">{file}</h4>
+            {!creating && <>
+              <p>{t.reviewSearchText}</p>
+              <pre dir="ltr" className="selectable-text">{JSON.stringify(search)}</pre>
+            </>}
+            <p>{creating ? t.reviewFileContents : t.reviewReplacementText}</p>
+            <pre dir="ltr" className="selectable-text">{JSON.stringify(replace)}</pre>
+          </div>
+        ))}
+      </div>
+      <div className="android-review-actions">
+        <button className="prompt-chip" onClick={() => onDecision(review, true)}>
+          {review.kind === 'command' ? t.executeBtn : t.approveAll}
+        </button>
+        <button className="prompt-chip" onClick={() => onDecision(review, false)}>
+          {review.kind === 'command' ? t.rejectBtn : t.rejectAll}
+        </button>
+        <button className="prompt-chip" onClick={onStop}>{t.stopRun}</button>
+      </div>
+    </section>
+  );
+}
+
 export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   tab, inspection, openTabs = [], onSelectTab, onCloseTab, onAddTab,
   pendingPatches, editDetails = {}, onRequestEditsIds, messages, revertedIds, onRevertEdits, fileTree, selectedFileName, selectedFileContent,
   onClose, onApprovePatch, onRejectPatch, onOpenFile,
   pendingCommand, onApproveCommand, onRejectCommand, lang = 'en',
   termLines, termCwd, terminalRunning, onTerminalInput, onTerminalInterrupt, onTerminalRestart,
-  androidRunWorkspace, androidCommandHelp, onStopRun
+  androidReview, onAndroidReviewDecision, androidCommandHelp, onStopRun
 }) => {
   const [width, setWidth] = useState(440);
   const runInspection = useInspectionRuns(inspection, tab === 'activity' || tab === 'changes');
@@ -1078,13 +1120,11 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
       <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         {tab === 'activity' && <ActivityPanel state={runInspection} lang={lang} />}
         {tab === 'changes' && <WorkspaceChangesPanel context={inspection} state={runInspection} editDetails={editDetails} requestEdits={onRequestEditsIds} lang={lang} />}
-        {tab === 'review' && isAndroid && androidRunWorkspace && (
-          <div className="mobile-provider-status" dir={lang === 'fa' ? 'rtl' : 'ltr'}>
-            <p>{t.reviewWorkspace(androidRunWorkspace)}</p>
-            <button className="prompt-chip" onClick={onStopRun}>{t.stopRun}</button>
-          </div>
+        {tab === 'review' && androidReview && (
+          <AndroidReviewPanel key={androidReview.proposalId} review={androidReview} lang={lang}
+            onDecision={onAndroidReviewDecision} onStop={onStopRun} />
         )}
-        {tab === 'review' && (
+        {tab === 'review' && !androidReview && (
           <ChangesPanel
             messages={messages}
             pendingPatches={pendingPatches}

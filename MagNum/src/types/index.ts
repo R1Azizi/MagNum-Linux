@@ -76,6 +76,42 @@ export interface ExecutionState {
   capabilities: InspectionCapabilities;
 }
 
+export interface AndroidRunIdentity {
+  runId: string;
+  sessionId: string | null;
+  workspace: { path: string; name: string };
+}
+
+export type AndroidReviewTarget =
+  | { kind: 'patch'; operation: 'patch_file' | 'create_file'; edits: { file: string; search: string; replace: string }[] }
+  | { kind: 'command'; command: string };
+
+export type AndroidReview = AndroidRunIdentity & AndroidReviewTarget & {
+  proposalId: string;
+  expiresAt: number;
+};
+
+export type AndroidReviewDecision = 'approved' | 'rejected' | 'stopped' | 'expired';
+
+export interface AndroidRunCompletion {
+  runId: string;
+  requestId?: string;
+  promptSent: boolean;
+  outcome: 'completed' | 'failed' | 'stopped';
+  message?: string;
+}
+
+export interface AndroidExecutionState {
+  event: 'android_execution_state';
+  revision: number;
+  run: AndroidRunIdentity | null;
+  review: AndroidReview | null;
+  status: string;
+  notice: string;
+  completion: AndroidRunCompletion | null;
+  openReview?: boolean;
+}
+
 export interface PatchProposal {
   file: string;
   search?: string;
