@@ -109,6 +109,7 @@ body, html, #root {
   display: flex; align-items: center; justify-content: space-between;
   padding: 6px 10px; font-size: 12px; color: var(--text-main);
   border-radius: 5px; cursor: pointer; transition: all 0.12s ease;
+  text-align: start;
 }
 .dropdown-item:hover { background: var(--bg-surface-hover); color: var(--text-main); }
 .dropdown-divider { height: 1px; background: var(--border-subtle); margin: 4px 0; }
@@ -229,6 +230,14 @@ body, html, #root {
   left: auto !important;
   right: -34px;
   width: min(270px, calc(100vw - 44px)) !important;
+}
+
+.provider-warning {
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--warn-text);
+  background: var(--bg-card);
+  font-size: 12px;
 }
 
 .mobile-provider-status {

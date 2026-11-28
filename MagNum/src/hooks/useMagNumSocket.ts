@@ -1,8 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { ChatMessage, FileNode, SessionMeta, RightPanelTab, Attachment, EditSummary, EditDetail } from '../types';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import type {
+  Attachment, ChatMessage, EditDetail, EditSummary, ExecutionState, FileNode, InspectionCapabilities,
+  ModelProvider, RightPanelTab, RunDescriptor, SessionMeta, SessionSnapshot
+} from '../types';
 import type { AndroidTool } from './androidAgent';
 import { LocalRunActivity } from './localRunActivity';
+import { translations, type Language } from '../i18n/translations';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { embeddedBrowser } from '../utils/embeddedBrowser';
 import { isAndroid } from '../utils/platform';
 import { AndroidProviderTransport, type ChatTransport } from './androidProviderTransport';
@@ -10,17 +15,19 @@ import {
   bindAttachmentSender, stageAttachments as stageAtts,
   unstageAttachment as unstageAtt
 } from '../utils/attachmentStaging';
+import { getModelCharLimit, getProviderDisplayName } from '../utils/providerLimits';
 
 const PROVIDER_IDS = ['deepseek', 'gemini', 'chatgpt'] as const;
-type ProviderId = typeof PROVIDER_IDS[number];
-const accessLabels: Record<string, string> = {
-  checking: 'Checking conversation access…',
-  missing: 'The provider reports that this conversation is missing. Your local history is available below.',
-  denied: 'This account cannot access the saved conversation. Your local history is available below.',
-  disconnected: 'The provider browser is disconnected.',
-  sign_in: 'Sign in to the provider, then check access again.',
-  temporary: 'The provider could not verify access. Try again.'
-};
+type ProviderId = ModelProvider;
+type LimitedProvider = Extract<ProviderId, 'gemini' | 'chatgpt'>;
+const accessLabels = {
+  checking: 'checkingAccess',
+  missing: 'missingAccess',
+  denied: 'deniedAccess',
+  disconnected: 'disconnectedAccess',
+  sign_in: 'signInAccess',
+  temporary: 'temporaryAccess'
+} as const;
 function readDefaultProvider(): ProviderId {
   if (isAndroid) return 'deepseek';
   const saved = localStorage.getItem('magnum_default_provider') as ProviderId | null;
@@ -79,7 +86,9 @@ async function getWsToken(port: number): Promise<string> {
   throw new Error('Could not obtain WebSocket token');
 }
 
-export function useMagNumSocket(onOpenRightTab: (tab: RightPanelTab) => void) {
+export function useMagNumSocket(onOpenRightTab: (tab: RightPanelTab) => void, lang: Language = 'en') {
+  const langRef = useRef<Language>(lang);
+  useEffect(() => { langRef.current = lang; }, [lang]);
   const [ws, setWs] = useState<ChatTransport | null>(null);
   const sendActionRef = useRef<(action: string, payload?: Record<string, any>) => void>(() => {});
   useEffect(() => {
@@ -101,7 +110,7 @@ const lastErrorRef = useRef<{ text: string; ts: number }>({ text: '', ts: 0 });
   const activityProtocol = useRef(false);
   const localActivity = useRef<LocalRunActivity | null>(null);
   localActivity.current ??= new LocalRunActivity();
-  const [inspectorCapabilities, setInspectorCapabilities] = useState({ runActivity: false, gitChanges: false });
+  const [inspectorCapabilities, setInspectorCapabilities] = useState<InspectionCapabilities>({ runActivity: false, gitChanges: false });
   const [engineConnected, setEngineConnected] = useState(false);
   const [inspectionRevision, setInspectionRevision] = useState(0);
   const inspectorSequence = useRef(0);
@@ -114,6 +123,8 @@ const lastErrorRef = useRef<{ text: string; ts: number }>({ text: '', ts: 0 });
   const [isRunning, setIsRunning] = useState(false);
   const [agentStatus, setAgentStatus] = useState<string>('');
 const [networkRetry, setNetworkRetry] = useState<{ attempt: number; max: number } | null>(null);
+  const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
+  const [cooldownUntil, setCooldownUntil] = useState<Record<LimitedProvider, number>>({ gemini: 0, chatgpt: 0 });
   const [isDeepThink, setIsDeepThink] = useState(readDeepThinkDefault);
   const [selectedProvider, setSelectedProvider] = useState<ProviderId>(readDefaultProvider);
   const navigationId = useRef(0);
@@ -173,7 +184,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
   useEffect(() => {
     let socket: ChatTransport | null = null;
     let retries = 0;
-    let disposed = false; 
+    let disposed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let wsToken: string = '';
     let port: number = 5454;
 
@@ -189,6 +201,22 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
         )
       };
     });
+
+    const removeOptimisticPrompt = (requestId?: string | null) => {
+      if (requestId) setMessages(prev => prev.filter(message => message.id !== requestId));
+    };
+
+    const applyRunSession = (run: RunDescriptor, session: SessionSnapshot | null) => {
+      selectedRef.current = run.provider;
+      setSelectedProvider(run.provider);
+      currentSessionIdRef.current = run.sessionId;
+      setCurrentSessionId(run.sessionId);
+      setMessages(resolveAtts(session?.messages || []));
+      setHasMoreMessages(Boolean(session?.hasMore));
+      setTotalMessageCount(session?.totalMessageCount ?? session?.messages.length ?? 0);
+      setIsLoadingOlder(false);
+      setAccess({ status: 'ready', detail: '' });
+    };
 
     const initializeAndConnect = async () => {
       if (isAndroid) {
@@ -233,7 +261,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
         socket?.send(JSON.stringify({ action: 'get_recent_workspaces' }));
       };
       socket.onmessage = (event) => {
-        if (typeof event.data === 'string' && event.data.length > 2_000_000) {
+        if (typeof event.data === 'string' && event.data.length > 16_000_000) {
           console.warn('[ws] dropped oversized payload:', event.data.length);
           return;
         }
@@ -247,56 +275,54 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
           setInspectionRevision(value => value + 1);
           return;
         }
+        if (data.runId && !['run_started', 'run_busy', 'runtime_busy'].includes(data.event) && data.runId !== activeRun.current) return;
+        if (data.commandId && data.event !== 'terminal_echo' && data.event !== 'execution_state' && data.commandId !== activeCommand.current) return;
         if (!activityProtocol.current && data.event !== 'execution_state' && localActivity.current?.receive(data)) {
           setInspectionRevision(value => value + 1);
         }
-        if (data.runId && !['run_started', 'run_busy', 'runtime_busy'].includes(data.event) && data.runId !== activeRun.current) return;
-        if (data.commandId && data.event !== 'terminal_echo' && data.event !== 'execution_state' && data.commandId !== activeCommand.current) return;
+        const copy = translations[langRef.current];
         switch (data.event) {
-          case 'execution_state':
+          case 'execution_state': {
+            const { run, session, commandId, cwd, pendingPatches, pendingCommand, captcha, capabilities } = data as ExecutionState;
             desktopProtocol.current = true;
-            activityProtocol.current = Boolean(data.capabilities?.runActivity);
-            setInspectorCapabilities({ runActivity: activityProtocol.current, gitChanges: Boolean(data.capabilities?.gitChanges) });
+            activityProtocol.current = capabilities.runActivity;
+            setInspectorCapabilities(capabilities);
             setInspectionRevision(value => value + 1);
-            activeRun.current = data.run?.runId || null;
-            activeCommand.current = data.commandId || null;
+            activeRun.current = run?.runId ?? null;
+            activeCommand.current = commandId;
             setRunId(activeRun.current);
-            setIsRunning(Boolean(activeRun.current));
-            if (data.run?.provider) {
-              setSelectedProvider(data.run.provider);
-              currentSessionIdRef.current = data.run.sessionId;
-              setCurrentSessionId(data.run.sessionId);
-              setMessages(resolveAtts(data.session?.messages || []));
-              setHasMoreMessages(Boolean(data.session?.hasMore));
-              setAccess({ status: 'ready', detail: '' });
+            setIsRunning(Boolean(run));
+            if (run) {
+              applyRunSession(run, session);
+              needsRestore = false;
             }
-            setAgentStatus(data.run ? `Run ${data.run.runId} is active on ${data.run.provider}.` : '');
-            setCommandId(activeCommand.current);
-            setTermCwd(data.cwd || '');
-            setPendingCommand(data.pendingCommand || null);
-            setPendingPatches(data.pendingPatches || []);
+            setAgentStatus(run ? copy.activeRunStatus(getProviderDisplayName(run.provider)) : '');
+            setCommandId(commandId);
+            setTermCwd(cwd || '');
+            setPendingCommand(pendingCommand);
+            setPendingPatches(pendingPatches);
+            setVerificationMessage(captcha?.active ? captcha.message : null);
             break;
-          case 'run_started':
-            if (data.sessionId !== currentSessionIdRef.current || selectedRef.current !== data.provider) {
-              setMessages(resolveAtts(data.session?.messages || []));
-              currentSessionIdRef.current = data.sessionId;
-              setCurrentSessionId(data.sessionId);
-              setHasMoreMessages(Boolean(data.session?.hasMore));
-              setAccess({ status: 'ready', detail: '' });
+          }
+          case 'run_started': {
+            const run = data as RunDescriptor & { session: SessionSnapshot | null };
+            if (run.sessionId !== currentSessionIdRef.current || selectedRef.current !== run.provider) {
+              ++navigationId.current;
+              applyRunSession(run, run.session);
             }
-            activeRun.current = data.runId;
-            setRunId(data.runId);
-            setSelectedProvider(data.provider);
+            activeRun.current = run.runId;
+            setRunId(run.runId);
             setIsRunning(true);
-            if (pendingRequest.current === data.requestId) pendingRequest.current = null;
+            setAccess({ status: 'ready', detail: '' });
             break;
+          }
           case 'run_busy':
           case 'runtime_busy':
             if (data.requestId && data.requestId === pendingRequest.current) {
               pendingRequest.current = null;
-              setMessages(prev => prev.filter(m => m.id !== data.requestId));
+              removeOptimisticPrompt(data.requestId);
             }
-            setAgentStatus(`Run ${data.runId} is active on ${data.provider}.`);
+            setAgentStatus(copy.activeRunStatus(getProviderDisplayName(data.provider)));
             break;
           case 'android_provider_status': {
             const status = ['ready', 'busy', 'missing'].includes(data.status) ? 'connected' : data.status === 'checking' ? 'connecting' : 'disconnected';
@@ -310,7 +336,9 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
           case 'logged_in':
             setAccountInfo({ isLoggedIn: data.isLoggedIn ?? true, email: data.email || 'DeepSeek Online' });
             setConnectionStatus(data.isLoggedIn ?? true ? 'connected' : 'disconnected');
-            setProvidersStatus(p => ({ ...p, deepseek: (data.isLoggedIn ?? true) ? 'connected' : 'disconnected' }));
+            setProvidersStatus(p => (data.isLoggedIn ?? true)
+              ? { deepseek: 'connected', gemini: 'disconnected', chatgpt: 'disconnected' }
+              : { ...p, deepseek: 'disconnected' });
             setAgentStatus('');
             break;
           case 'logged_out':
@@ -340,7 +368,15 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
               } else if (data.currentSessionId) {
                 setAccess({ status: 'checking', detail: '' });
                 socket?.send(JSON.stringify({ action: 'new_chat', provider, navigationId: ++navigationId.current }));
-              } else setAccess({ status: 'ready', detail: '' });
+              } else {
+                if (currentSessionIdRef.current) {
+                  currentSessionIdRef.current = null;
+                  setCurrentSessionId(null);
+                  setMessages([]);
+                  setHasMoreMessages(false);
+                }
+                setAccess({ status: 'ready', detail: '' });
+              }
             } else if (!isAndroid && !desktopProtocol.current && data.currentSessionId) setCurrentSessionId(data.currentSessionId);
             needsRestore = false;
             break;
@@ -371,7 +407,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             if (data.runId && data.sessionId !== currentSessionIdRef.current) break;
             setAccess({ status: data.status, detail: data.detail || '' });
             if (data.status === 'ready' && data.sessionId) localStorage.setItem('magnum_last_chat_' + data.provider, data.sessionId);
-            if (data.requestId) setMessages(prev => prev.filter(m => m.id !== data.requestId));
+            removeOptimisticPrompt(data.requestId);
             break;
           case 'session_loaded':
             currentSessionIdRef.current = data.session?.id || null;
@@ -382,7 +418,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setCurrentSessionId(data.session?.id || null);
             setMessages(resolveAtts(data.session?.messages || []));
             if (data.session?.provider) {
-              setSelectedProvider(data.session.provider === 'gemini' ? 'gemini' : data.session.provider === 'chatgpt' ? 'chatgpt' : 'deepseek');
+              selectedRef.current = data.session.provider;
+              setSelectedProvider(data.session.provider);
             }
             if (!isAndroid) {
               setPendingPatches([]);
@@ -422,10 +459,36 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
           case 'agent_status':
             setAgentStatus(data.text);
             break;
-          case 'network_retry':
+          case 'network_retry': {
+            const isFa = langRef.current === 'fa';
             setNetworkRetry({ attempt: data.attempt, max: data.max });
-            setAgentStatus(typeof data.text === 'string' ? data.text : `Network error — retrying (${data.attempt}/${data.max})...`);
+            setAgentStatus(
+              typeof data.text === 'string'
+                ? data.text
+                : (isFa
+                    ? `اختلال شبکه — تلاش مجدد (‏${data.attempt}/${data.max}‏)...`
+                    : `Network error — retrying (${data.attempt}/${data.max})...`)
+            );
             break;
+          }
+          case 'gemini_rate_limit':
+          case 'chatgpt_rate_limit': {
+            const provider = data.event === 'gemini_rate_limit' ? 'gemini' : 'chatgpt';
+            if (typeof data.until === 'number' && Number.isFinite(data.until)) {
+              setCooldownClock(Date.now());
+              setCooldownUntil(prev => ({ ...prev, [provider]: data.until }));
+            }
+            break;
+          }
+          case 'captcha_required': {
+            if (data.active) {
+              setVerificationMessage(typeof data.message === 'string' ? data.message : '');
+            } else {
+              setVerificationMessage(null);
+              if (!isAndroid && isTauri()) void getCurrentWindow().setFocus().catch(() => {});
+            }
+            break;
+          }
           case 'agent_streaming':
             streamingTextRef.current = typeof data.text === 'string' ? data.text : '';
             setStreamingState({
@@ -456,6 +519,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             }
 
             streamingTextRef.current = '';
+            setNetworkRetry(null);
             setMessages(prev => {
               const stableId = data.msgId ? String(data.msgId) : commitId;
               if (prev.some(m => m.id === stableId)) return prev;
@@ -490,6 +554,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
           case 'task_stopped':
             if (desktopProtocol.current && !data.runId) break;
             activeRun.current = null;
+            if (pendingRequest.current === data.requestId) pendingRequest.current = null;
+            if (data.promptSent === false) removeOptimisticPrompt(data.requestId);
             setRunId(null);
             setPendingCommand(null);
             setPendingPatches([]);
@@ -497,6 +563,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setAgentStatus('');
             setStreamingState(null);
             setNetworkRetry(null);
+            if (data.runId) setVerificationMessage(null);
             break;
           case 'error': {
             const errText = String(data.message || '');
@@ -507,10 +574,11 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setAgentStatus('');
             setStreamingState(null);
             setNetworkRetry(null);
+            const isFa = langRef.current === 'fa';
             setMessages(prev => [...prev, {
               id: Math.random().toString(36).substring(2, 9),
               role: 'agent',
-              text: `Error: ${data.message}`,
+              text: `${isFa ? 'خطا: ‏' : 'Error: '}${data.message}`,
               isError: true,
               ts: Date.now(),
               timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -604,21 +672,21 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             break;
           case 'login_browser_opened':
             setAgentStatus(data.message || 'Browser window is open.');
-            if (data.provider === 'gemini') setProvidersStatus(p => ({ ...p, gemini: 'connecting' }));
-            else if (data.provider === 'chatgpt') setProvidersStatus(p => ({ ...p, chatgpt: 'connecting' }));
-            else { setProvidersStatus(p => ({ ...p, deepseek: 'connecting' })); setConnectionStatus('connecting'); }
+            if (data.provider === 'gemini') setProvidersStatus({ deepseek: 'disconnected', gemini: 'connecting', chatgpt: 'disconnected' });
+            else if (data.provider === 'chatgpt') setProvidersStatus({ deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'connecting' });
+            else { setProvidersStatus({ deepseek: 'connecting', gemini: 'disconnected', chatgpt: 'disconnected' }); setConnectionStatus('connecting'); }
             break;
           case 'providers_status':
             setProvidersStatus({ deepseek: data.deepseek || 'disconnected', gemini: data.gemini || 'disconnected', chatgpt: data.chatgpt || 'disconnected' });
             break;
           case 'gemini_logged_in':
-            setProvidersStatus(p => ({ ...p, gemini: 'connected' }));
+            setProvidersStatus({ deepseek: 'disconnected', gemini: 'connected', chatgpt: 'disconnected' });
             break;
           case 'gemini_logged_out':
             setProvidersStatus(p => ({ ...p, gemini: 'disconnected' }));
             break;
           case 'chatgpt_logged_in':
-            setProvidersStatus(p => ({ ...p, chatgpt: 'connected' }));
+            setProvidersStatus({ deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'connected' });
             break;
           case 'chatgpt_logged_out':
             setProvidersStatus(p => ({ ...p, chatgpt: 'disconnected' }));
@@ -688,26 +756,32 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
         if (disposed) return;
         setEngineConnected(false);
         for (const settle of inspectorReplies.current.values()) settle();
-        setAccess({ status: 'disconnected', detail: 'Engine reconnecting…' });
+        setAccess({ status: 'disconnected', detail: '' });
+        removeOptimisticPrompt(pendingRequest.current);
         activeCommand.current = activeRun.current = pendingRequest.current = null;
+        if (!activityProtocol.current && localActivity.current?.end('interrupted', 'Engine disconnected')) {
+          setInspectionRevision(value => value + 1);
+        }
         setCommandId(null);
         setRunId(null);
         setNetworkRetry(null);
+        setVerificationMessage(null);
         setStreamingState(null);
         setPendingCommand(null);
         setPendingPatches([]);
         setConnectionStatus('disconnected');
         setIsRunning(false);
-        setAgentStatus('Engine disconnected — reconnecting...');
+        setAgentStatus(translations[langRef.current].engineReconnecting);
         retries++;
         const delay = Math.min(500 * retries, 5000);
-        setTimeout(initializeAndConnect, delay);
+        reconnectTimer = setTimeout(initializeAndConnect, delay);
       };
       setWs(socket);
     };
     initializeAndConnect();
     return () => {
       disposed = true;
+      clearTimeout(reconnectTimer);
       if (socket) {
         socket.onmessage = null; 
         socket.onclose = null;
@@ -784,7 +858,23 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
   const reconnect = () => navigate(selectedProvider, currentSessionId);
   const accessStatus = access.status === 'ready' && currentSessionId && desktopProtocol.current
     && providersStatus[selectedProvider] === 'disconnected' ? 'disconnected' : access.status;
-  const sendBlocked = accessStatus !== 'ready';
+  const captchaRequired = selectedProvider === 'deepseek' ? verificationMessage : null;
+  const expiry = selectedProvider === 'deepseek' ? 0 : cooldownUntil[selectedProvider];
+  const [cooldownClock, setCooldownClock] = useState(Date.now);
+  useEffect(() => {
+    if (!expiry) return;
+    setCooldownClock(Date.now());
+    const timer = setInterval(() => {
+      setCooldownClock(Date.now());
+      if (Date.now() >= expiry) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [expiry]);
+  const cooldownMinutes = Math.max(0, Math.ceil((expiry - cooldownClock) / 60_000));
+  const sendBlocked = !engineConnected || accessStatus !== 'ready' || Boolean(cooldownMinutes) || captchaRequired !== null
+    || (isAndroid && androidWorkspaceStatus.busy);
+  const accessLabel = accessLabels[accessStatus as keyof typeof accessLabels];
+  const copy = translations[lang];
 
   const setGeminiThinking = useCallback((level: 'low' | 'medium' | 'high') => {
     setGeminiThinkingLevel(level);
@@ -819,17 +909,35 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     skillId: string | null = null,
     autoApproveCommand: boolean = false
   ) => {
-    if ((!promptText.trim() && attachments.length === 0) || sendBlocked || isRunning || pendingRequest.current) return;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
+    if ((!promptText.trim() && attachments.length === 0) || sendBlocked || isRunning || activeRun.current || pendingRequest.current) return;
+    const isFa = langRef.current === 'fa';
+    const maxChars = getModelCharLimit(selectedProvider);
+    if (promptText.length > maxChars) {
+      const provName = getProviderDisplayName(selectedProvider);
       setMessages(prev => [...prev, {
         id: Math.random().toString(36).substring(2, 9),
         role: 'agent',
-        text: 'Error: Engine disconnected. Reconnecting to backend... please try again in a moment.',
+        text: isFa
+          ? `خطا: طول پیام (‏${promptText.length}‏) از سقف مجاز ‏${provName}‏ (‏${maxChars}‏ کاراکتر) بیشتر است.`
+          : `Error: Message length (${promptText.length}) exceeds the ${maxChars}-character limit for ${provName}.`,
         isError: true,
         ts: Date.now(),
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       }]);
-      setAgentStatus('Engine disconnected — reconnecting...');
+      return;
+    }
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setMessages(prev => [...prev, {
+        id: Math.random().toString(36).substring(2, 9),
+        role: 'agent',
+        text: isFa
+          ? 'خطا: ارتباط با هسته برنامه برقرار نیست. در حال اتصال مجدد... لطفاً چند لحظه دیگر دوباره تلاش کنید.'
+          : 'Error: Engine disconnected. Reconnecting... please try again in a moment.',
+        isError: true,
+        ts: Date.now(),
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      }]);
+      setAgentStatus(isFa ? 'ارتباط قطع شد — در حال اتصال مجدد...' : 'Engine disconnected — reconnecting...');
       return;
     }
     const userMsgId = Math.random().toString(36).substring(2, 9);
@@ -848,7 +956,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
       localActivity.current?.start(userMsgId, currentSessionIdRef.current, selectedProvider, activeWorkspace);
       setInspectionRevision(value => value + 1);
     }
-    setAgentStatus(isAndroid ? 'Sending to DeepSeek…' : 'Uploading context & planning next moves...');
+    setAgentStatus(isAndroid ? copy.sendingToDeepSeek : copy.preparingRequest);
     sendAction('send_prompt', {
       sessionId: currentSessionIdRef.current,
       requestId: userMsgId,
@@ -864,7 +972,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
       attachments,
       skill: skillId || undefined
     });
-  }, [sendBlocked, isRunning, isDeepThink, selectedProvider, activeWorkspace, sendAction, ws]);
+  }, [sendBlocked, isRunning, isDeepThink, selectedProvider, activeWorkspace, sendAction, ws, copy]);
 
   const loadOlderMessages = useCallback(() => {
     if (!currentSessionId || isLoadingOlder || !hasMoreMessages) return;
@@ -909,15 +1017,16 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     runId,
     commandId,
     networkRetry,
+    captchaRequired,
     agentStatus,
     isDeepThink,
     setIsDeepThink,
     selectedProvider,
     setSelectedProvider: selectProvider,
-    accessStatus, accessDetail: access.detail, sendBlocked,
+    accessStatus, accessDetail: access.detail, sendBlocked, cooldownMinutes,
     accessMessage: accessStatus === 'missing' && access.detail
       ? access.detail
-      : [accessLabels[accessStatus], access.detail].filter(Boolean).join(' '),
+      : [accessLabel && copy[accessLabel], access.detail].filter(Boolean).join(' '),
     newChat, reconnect, composerSequence: navigationId.current,
     defaultProvider,
     setDefaultProvider,

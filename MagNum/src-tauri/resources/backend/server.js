@@ -4,6 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
 const http = require('node:http');
+const { setTimeout: delay } = require('node:timers/promises');
 const { exec, spawn } = require('node:child_process');
 const platform = require('./platform');
 const { WebSocketServer } = require('ws');
@@ -49,6 +50,7 @@ const TOKEN_FILE = path.join(DATA_DIR, '.ws-token');
 
 const DEFAULT_IGNORED = ['node_modules', '.git', 'dist', 'build', '.next', 'magnum-profile', 'target', '.kilo', '.clinerules'];
 let activeIgnoredList = [...DEFAULT_IGNORED];
+const PROMPT_CHAR_LIMITS = { deepseek: 65000, gemini: 250000, chatgpt: 65000 };
 
 
 async function writeWsTokenFile() {
@@ -238,7 +240,7 @@ function termFeed(chunk, isErr) {
 
 function runTerminalCommand(cmd) {
   if (termShell) {
-    broadcast({ event: 'terminal_live_output', line: 'A command is already running — press Ctrl+C to interrupt.', isErr: true });
+    broadcast({ event: 'terminal_live_output', commandId: termShell.id, line: tS('cmdAlreadyRunning'), isErr: true });
     return;
   }
   const commandId = crypto.randomUUID();
@@ -281,61 +283,95 @@ const treeSnapshots = new Map();
 const SERVER_STRINGS = {
   en: {
     needWorkspace: 'Please open a project folder (Workspace) first.',
-    syncing: 'Checking and syncing chat with DeepSeek...',
+    syncing: 'Checking and syncing conversation...',
     chatLoaded: 'Chat loaded successfully.',
-    syncDone: (n) => n > 0 ? `${n} chat(s) removed on DeepSeek were purged from local memory.` : 'All local chats are in sync with DeepSeek.',
-    cfChallenge: 'A Cloudflare security check is active. Open the browser window and complete the checkbox.',
-    captchaRequired: 'A security CAPTCHA appeared on DeepSeek! The browser window has been brought to front. Please solve the CAPTCHA and re-send your prompt.',
-    suspended: (notice) => `Your DeepSeek account is temporarily suspended (${notice}). Please log out and switch accounts.`,
-    notLoggedIn: 'You are not logged in to DeepSeek or the session has expired.',
-    noInput: 'Logged in but the chat input is not ready (you may not be on a new chat page).',
-    loading: 'Page is still loading.',
-    closed: 'Browser is not open or the connection was lost.',
-    ready: 'Connection active; DeepSeek is ready for commands.',
-    errCheck: (m) => `Error during check: ${m}`,
-    previousPurged: 'Previous chat was removed on DeepSeek; started a fresh chat.',
-    geminiGoogleLogin: 'Gemini opened the Google sign-in page. The browser window is in front — sign in with your Google account; Gemini connects automatically.',
-    geminiNotLoggedIn: 'Gemini is in Guest mode. In the opened browser window click "Sign in" (top-right) and complete Google login.',
-    geminiNoInput: 'Gemini page is loaded but the chat input is not ready yet.',
-    geminiReady: 'Connection active; Gemini is ready for commands.',
-    geminiNotConnected: 'Gemini is not connected. Use the model pill at the bottom of the chat box to Connect Gemini.',
-    chatgptLogin: 'ChatGPT opened the sign-in page. The browser window is in front — sign in (Google / Apple / email); ChatGPT connects automatically.',
-    chatgptNoInput: 'ChatGPT page is loaded but the chat input is not ready yet.',
-    chatgptReady: 'Connection active; ChatGPT is ready for commands.',
-    chatgptNotConnected: 'ChatGPT is not connected. Use the model pill at the bottom of the chat box to Connect ChatGPT.',
-    chatgptSessionExpiredTask: 'Task not sent: ChatGPT requires a new login. The browser window is open on the login page — sign in, then re-send your prompt.',
-  sessionExpired: 'DeepSeek session expired — the browser window is open on the DeepSeek login page. Sign in again; MagNum reconnects automatically.',
-  sessionExpiredTask: 'Task not sent: DeepSeek requires a new login. The browser window is open on the login page — sign in, then re-send your prompt.',
-  reloginDone: 'DeepSeek login confirmed — engine back to background. You can re-send your prompt.'
+    syncDone: 'Local conversations refreshed.',
+    cfChallenge: 'Security verification is active. Please open the verification window and complete the check.',
+    captchaRequired: 'A security verification (CAPTCHA) appeared for DeepSeek. The verification window is open — please complete it and re-send your message.',
+    captchaWait: 'Security verification (CAPTCHA) opened in the DeepSeek window — please complete it there to continue automatically.',
+    captchaResolved: 'Security verification complete — continuing...',
+    suspended: (notice) => `Your DeepSeek account is temporarily restricted (${notice}). Please disconnect and sign in with another account.`,
+    notLoggedIn: 'You are not signed in to DeepSeek or your session has expired.',
+    noInput: 'Signed in, but the model session is still initializing. Please wait a moment.',
+    loading: 'Session is still loading.',
+    closed: 'Model session is not active or was closed.',
+    ready: 'Connected — DeepSeek is ready.',
+    errCheck: (m) => `Connection check error: ${m}`,
+    previousPurged: 'Previous conversation was no longer available — started a fresh conversation.',
+    geminiGoogleLogin: 'Google sign-in opened for Gemini. Sign in with your Google account and MagNum will connect automatically.',
+    geminiNotLoggedIn: 'Gemini is not signed in. Please complete Google sign-in in the opened window.',
+    geminiNoInput: 'Gemini session is still initializing. Please wait a moment.',
+    geminiReady: 'Connected — Gemini is ready.',
+    geminiNotConnected: 'Gemini is not connected. Use the model menu at the bottom of the chat box to connect.',
+    chatgptLogin: 'Sign-in opened for ChatGPT. Sign in with your account and MagNum will connect automatically.',
+    chatgptNoInput: 'ChatGPT session is still initializing. Please wait a moment.',
+    chatgptReady: 'Connected — ChatGPT is ready.',
+    chatgptNotConnected: 'ChatGPT is not connected. Use the model menu at the bottom of the chat box to connect.',
+    chatgptSessionExpiredTask: 'Message not sent: ChatGPT requires signing in again. Complete sign-in in the opened window, then re-send your message.',
+    sessionExpired: 'DeepSeek session expired. The sign-in window is open — sign in again and MagNum will reconnect automatically.',
+    sessionExpiredTask: 'Message not sent: DeepSeek requires signing in again. Complete sign-in in the opened window, then re-send your message.',
+    reloginDone: 'DeepSeek login confirmed. You can re-send your message now.',
+    readyEngine: (p) => `Ready! ${p} is connected.`,
+    disconnectedKept: (p) => `Disconnected from ${p}. Your session was kept for quick reconnection.`,
+    workspaceLoaded: (name) => `Workspace loaded: ${name}`,
+    workspaceScanErr: (m) => `Error scanning project: ${m}`,
+    workspaceOpenErr: (m) => `Failed to open workspace: ${m}`,
+    scratchReady: 'Scratch workspace ready — you can start from zero.',
+    scratchErr: (m) => `Failed to create scratch workspace: ${m}`,
+    preparingTask: 'Preparing task...',
+    taskStopped: 'Task stopped by user.',
+    patchApproved: 'Patch approved by user.',
+    patchRejected: 'Patch rejected by user.',
+    commandApproved: 'Command approved by user.',
+    commandRejected: 'Command rejected by user.',
+    openBrowserFailed: (m) => `Failed to open window: ${m}`,
+    handlerErr: (m) => `Unexpected error: ${m}`,
   },
   fa: {
-    needWorkspace: 'لطفاً ابتدا پوشه پروژه (Workspace) را انتخاب کنید.',
-    syncing: 'در حال بررسی و همگام‌سازی چت با دیپ‌سیک...',
-    chatLoaded: 'چت با موفقیت لود شد.',
-    syncDone: (n) => n > 0 ? `تعداد ${n} چتِ حذف‌شده از دیپ‌سیک، از حافظه لوکال پاکسازی شد.` : 'همه چت‌های لوکال با دیپ‌سیک همگام هستند.',
-    cfChallenge: 'صفحه بررسی امنیتی Cloudflare فعال شده است. لطفاً پنجره مرورگر را باز کرده و تیک تایید را بزنید.',
-    captchaRequired: 'یک کپچا امنیتی روی صفحه دیپ‌سیک ظاهر شد! پنجره مرورگر برای شما نمایان شد (یا از دکمه Connect/Browser در بالای صفحه سمت راست استفاده کنید). لطفاً تیک کپچا را حل کنید و سپس دوباره درخواست‌تان را بفرستید.',
-    suspended: (notice) => `حساب کاربری دیپ‌سیک موقتاً مسدود شده است (${notice}). لطفاً با کلیک روی Logout خارج شده و با اکانت دیگری وارد شوید.`,
-    notLoggedIn: 'شما هنوز وارد حساب کاربری دیپ‌سیک نشده‌اید یا سشن منقضی شده است.',
-    noInput: 'وارد اکانت شده‌اید اما فیلد چت هنوز آماده نیست (احتمالاً در صفحه چت جدید نیستید).',
-    loading: 'صفحه هنوز کامل لود نشده است.',
-    closed: 'مرورگر باز نیست یا ارتباط قطع شده است.',
-    ready: 'اتصال فعال و دیپ‌سیک آماده دریافت دستور است.',
-    errCheck: (m) => `خطا در بررسی: ${m}`,
-    previousPurged: 'چت قبلی در دیپ‌سیک حذف شده بود؛ یک چت تازه شروع شد.',
-    geminiGoogleLogin: 'جمنای صفحهٔ ورود گوگل را باز کرد. پنجره مرورگر جلو آمده — با حساب گوگل وارد شوید؛ اتصال جمنای خودکار برقرار می‌شود.',
-    geminiNotLoggedIn: 'جمنای در حالت Guest است. در پنجره مرورگر باز شده روی «Sign in» بالا-راست کلیک کنید و ورود گوگل را کامل کنید.',
-    geminiNoInput: 'صفحه جمنای لود شده اما فیلد چت هنوز آماده نیست.',
-    geminiReady: 'اتصال فعال و جمنای آماده دریافت دستور است.',
-    geminiNotConnected: 'جمنای متصل نیست. از پیل پایین چت‌باکس Connect جمنای را بزنید.',
-    chatgptLogin: 'ChatGPT صفحه ورود را باز کرد. پنجره مرورگر جلو آمده — با گوگل/اپل/ایمیل وارد شوید؛ اتصال خودکار برقرار می‌شود.',
-    chatgptNoInput: 'صفحه ChatGPT لود شده اما فیلد چت هنوز آماده نیست.',
-    chatgptReady: 'اتصال فعال و ChatGPT آماده دریافت دستور است.',
-    chatgptNotConnected: 'ChatGPT متصل نیست. از پیل پایین چت‌باکس Connect ChatGPT را بزنید.',
-    chatgptSessionExpiredTask: 'تسک ارسال نشد: ChatGPT به ورود دوباره نیاز دارد. پنجره مرورگر روی صفحه لاگین باز است — وارد شوید و پرامپت را دوباره بفرستید.',
-  sessionExpired: 'نشست دیپ‌سیک منقضی شد — پنجرهٔ مرورگر روی صفحهٔ ورود دیپ‌سیک باز است. دوباره وارد شوید؛ مگنوم به‌صورت خودکار متصل می‌شود.',
-  sessionExpiredTask: 'تسک ارسال نشد: دیپ‌سیک به ورود دوباره نیاز دارد. پنجرهٔ مرورگر روی صفحهٔ لاگین باز است — پس از ورود، پرامپت را دوباره بفرستید.',
-  reloginDone: 'ورود دوبارهٔ دیپ‌سیک تأیید شد — موتور به پس‌زمینه برگشت. می‌توانید پرامپت را دوباره بفرستید.'
+    needWorkspace: 'لطفاً ابتدا یک پوشه پروژه (\u200FWorkspace\u200F) انتخاب کنید.',
+    syncing: 'در حال بررسی و همگام‌سازی گفتگو...',
+    chatLoaded: 'گفتگو با موفقیت بارگذاری شد.',
+    syncDone: 'تاریخچه گفتگوهای محلی تازه شد.',
+    cfChallenge: 'تأییدیه امنیتی \u200FCloudflare\u200F فعال شده است. لطفاً پنجره تأیید را باز کرده و بررسی امنیتی را کامل کنید.',
+    captchaRequired: 'تأییدیه امنیتی (کپچا) برای \u200FDeepSeek\u200F ظاهر شد. پنجره تأیید باز شده است؛ پس از تکمیل آن، پیام خود را دوباره ارسال کنید.',
+    captchaWait: 'تأییدیه امنیتی (کپچا) در پنجره \u200FDeepSeek\u200F باز شد — لطفاً آن را حل کنید تا مگنوم به‌صورت خودکار ادامه دهد.',
+    captchaResolved: 'تأییدیه امنیتی با موفقیت انجام شد — در حال ادامه عملیات...',
+    suspended: (notice) => `حساب کاربری \u200FDeepSeek\u200F موقتاً محدود شده است (\u200F${notice}\u200F). لطفاً قطع اتصال کرده و با حساب دیگری وارد شوید.`,
+    notLoggedIn: 'وارد حساب کاربری \u200FDeepSeek\u200F نشده‌اید یا نشست شما منقضی شده است.',
+    noInput: 'ورود انجام شده است، اما نشست مدل هنوز در حال آماده‌سازی است. چند لحظه صبر کنید.',
+    loading: 'نشست هنوز در حال بارگذاری است.',
+    closed: 'اتصال با سرویس مدل فعال نیست یا پنجره آن بسته شده است.',
+    ready: 'اتصال برقرار است و \u200FDeepSeek\u200F آماده دریافت دستور می‌باشد.',
+    errCheck: (m) => `خطا در بررسی اتصال: \u200F${m}\u200F`,
+    previousPurged: 'گفتگوی قبلی دیگر در دسترس نبود؛ یک گفتگوی جدید آغاز شد.',
+    geminiGoogleLogin: 'پنجره ورود گوگل برای \u200FGemini\u200F باز شد. با حساب گوگل خود وارد شوید تا اتصال به‌طور خودکار برقرار شود.',
+    geminiNotLoggedIn: 'حساب \u200FGemini\u200F هنوز وارد نشده است. لطفاً در پنجره بازشده ورود به حساب گوگل را کامل کنید.',
+    geminiNoInput: 'نشست \u200FGemini\u200F هنوز در حال آماده‌سازی است. چند لحظه صبر کنید.',
+    geminiReady: 'اتصال برقرار است و \u200FGemini\u200F آماده دریافت دستور می‌باشد.',
+    geminiNotConnected: 'سرویس \u200FGemini\u200F متصل نیست. از منوی انتخاب مدل در پایین کادر گفتگو اتصال را برقرار کنید.',
+    chatgptLogin: 'پنجره ورود برای \u200FChatGPT\u200F باز شد. وارد حساب کاربری خود شوید تا اتصال به‌طور خودکار برقرار شود.',
+    chatgptNoInput: 'نشست \u200FChatGPT\u200F هنوز در حال آماده‌سازی است. چند لحظه صبر کنید.',
+    chatgptReady: 'اتصال برقرار است و \u200FChatGPT\u200F آماده دریافت دستور می‌باشد.',
+    chatgptNotConnected: 'سرویس \u200FChatGPT\u200F متصل نیست. از منوی انتخاب مدل در پایین کادر گفتگو اتصال را برقرار کنید.',
+    chatgptSessionExpiredTask: 'پیام ارسال نشد: \u200FChatGPT\u200F به ورود دوباره نیاز دارد. پس از ورود در پنجره بازشده، پیام خود را دوباره بفرستید.',
+    sessionExpired: 'نشست \u200FDeepSeek\u200F منقضی شد. پنجره ورود باز شده است؛ دوباره وارد شوید تا اتصال به‌صورت خودکار برقرار شود.',
+    sessionExpiredTask: 'پیام ارسال نشد: \u200FDeepSeek\u200F به ورود دوباره نیاز دارد. پس از ورود در پنجره بازشده، پیام خود را دوباره بفرستید.',
+    reloginDone: 'ورود دوباره به \u200FDeepSeek\u200F تأیید شد. اکنون می‌توانید پیام خود را دوباره ارسال کنید.',
+    readyEngine: (p) => `آماده! اتصال \u200F${p}\u200F برقرار شد.`,
+    disconnectedKept: (p) => `اتصال از \u200F${p}\u200F قطع شد. اطلاعات نشست شما برای اتصال سریع بعدی نگه داشته شد.`,
+    workspaceLoaded: (name) => `پروژه بارگذاری شد: \u200F${name}\u200F`,
+    workspaceScanErr: (m) => `خطا در اسکن پروژه: \u200F${m}\u200F`,
+    workspaceOpenErr: (m) => `خطا در باز کردن پروژه: \u200F${m}\u200F`,
+    scratchReady: 'محیط خالی پروژه آماده است — می‌توانید از صفر شروع کنید.',
+    scratchErr: (m) => `خطا در ایجاد محیط پروژه: \u200F${m}\u200F`,
+    preparingTask: 'در حال آماده‌سازی عملیات...',
+    taskStopped: 'عملیات توسط کاربر متوقف شد.',
+    patchApproved: 'تغییرات توسط کاربر تأیید شد.',
+    patchRejected: 'تغییرات توسط کاربر رد شد.',
+    commandApproved: 'دستور توسط کاربر تأیید شد.',
+    commandRejected: 'دستور توسط کاربر رد شد.',
+    openBrowserFailed: (m) => `خطا در باز کردن پنجره: \u200F${m}\u200F`,
+    handlerErr: (m) => `خطای غیرمنتظره: \u200F${m}\u200F`,
   }
 };
 function tS(key, ...args) {
@@ -436,7 +472,8 @@ async function pushRecentWorkspace(p) {
 loadRecentWorkspaces();
 
 function toggleBrowserVisibility(state = 0, profileName = path.basename(PROFILE_DIR)) {
-  platform.setBrowserVisibility(state, profileName);
+  const profileDir = Object.values(profileDirs).find(dir => path.basename(dir) === profileName);
+  return platform.setBrowserVisibility(state, profileDir);
 }
 
 
@@ -1131,25 +1168,36 @@ async function detectDeepSeekAuthState(page) {
     const flags = await page.evaluate(() => {
       const ph = (el) => (el.getAttribute && (el.getAttribute('placeholder') || '')) || '';
       const inputs = Array.from(document.querySelectorAll('input'));
-      const phoneOrEmail = inputs.some(i => /phone number|email/i.test(ph(i)));
+      const phoneOrEmail = inputs.some(i => /phone|email|mobile/i.test(ph(i)));
       const password = inputs.some(i => i.type === 'password' || /password/i.test(ph(i)));
+      const codeInput = inputs.some(i => /code|otp|verification/i.test(ph(i)));
       const loginBtn = Array.from(document.querySelectorAll('div[role="button"], button, a')).some(el => {
         const t = (el.innerText || el.textContent || '').trim();
-        return /^(log in|sign in)$/i.test(t);
+        return /^(log in|sign in|log in with google|continue with google|send code)$/i.test(t);
       });
       const authForm = !!document.querySelector(
         '.ds-auth-form-wrapper, .ds-sign-in-form-wrapper, .ds-sign-in-form__main'
       );
       const rawToken = localStorage.getItem('userToken');
       let hasToken = false;
-      if (rawToken) { try { const p = JSON.parse(rawToken); hasToken = !!(p && (p.value || p)); } catch { hasToken = rawToken.length > 10; } }
+      if (rawToken) {
+        try { const p = JSON.parse(rawToken); hasToken = !!(p && (p.value || p)); }
+        catch { hasToken = rawToken.length > 10; }
+      }
       const hasChatInput = !!document.querySelector('#chat-input, textarea#chat-input, textarea, [contenteditable="true"]');
-      return { phoneOrEmail, password, loginBtn, authForm, hasToken, hasChatInput };
+      return { phoneOrEmail, password, codeInput, loginBtn, authForm, hasToken, hasChatInput };
     }).catch(() => null);
+
     if (!flags) return { ok: false, status: 'loading', url };
-    const authForm = flags.authForm;
-    const onLoginPage = /\/sign_in|\/login/i.test(url) || (flags.phoneOrEmail && flags.password) || (authForm && flags.loginBtn);
-    if (onLoginPage || (!flags.hasToken && flags.loginBtn && !flags.hasChatInput)) return { ok: false, status: 'login_page', url };
+
+    const onLoginPage =
+      /\/sign_in|\/login/i.test(url) ||
+      (flags.phoneOrEmail && (flags.password || flags.codeInput || flags.loginBtn)) ||
+      (flags.authForm && (flags.loginBtn || flags.phoneOrEmail || flags.password)) ||
+      (!flags.hasToken && flags.loginBtn && !flags.hasChatInput) ||
+      (!flags.hasChatInput && flags.authForm);
+
+    if (onLoginPage) return { ok: false, status: 'login_page', url };
     if (!flags.hasChatInput) return { ok: false, status: 'no_input', url };
     return { ok: true, status: 'ready', url };
   } catch (e) {
@@ -1183,6 +1231,7 @@ async function acquireProviderPage(provider, target) {
     setProviderPage(provider, context, null);
     context.on('close', () => {
       if (providerContext(provider) !== context) return;
+      if (provider === 'deepseek' && verificationPage) setDeepSeekVerification(false, verificationPage);
       setProviderPage(provider, null, null);
       markDisconnected(provider);
     });
@@ -1190,12 +1239,23 @@ async function acquireProviderPage(provider, target) {
   const current = providerPage(provider);
   const page = await selectProviderTab(context, new URL(home).hostname, target, current);
   if (page !== current) {
+    if (current && verificationPage === current) setDeepSeekVerification(false, current);
     setProviderPage(provider, context, page);
     page.on('close', () => {
       if (providerPage(provider) !== page) return;
+      if (verificationPage === page) setDeepSeekVerification(false, page);
       setProviderPage(provider, context, null);
       markDisconnected(provider);
     });
+    if (provider === 'deepseek') {
+      page.on('framenavigated', frame => {
+        if (frame !== page.mainFrame() || !/\/sign_in|\/login/i.test(frame.url())) return;
+        if (page !== activePage || activeRun || runtimeWork.size || deepseekStatus !== 'connected') return;
+        handleDeepSeekSessionExpired('provider navigation').catch(error => {
+          console.warn('DeepSeek sign-in recovery failed:', error.message);
+        });
+      });
+    }
   }
   if (remoteProvider(page.url()) !== provider && !providerSignInTab(page, new URL(home).hostname)) {
     await page.goto(home, { waitUntil: 'domcontentloaded', timeout: 20000 });
@@ -1203,57 +1263,77 @@ async function acquireProviderPage(provider, target) {
   return page;
 }
 
+function isVerificationRequired(diag) {
+  return diag.status === 'captcha' || diag.status === 'cloudflare';
+}
+
+let verificationPage = null;
+function setDeepSeekVerification(active, page, run = null) {
+  const wasActive = run ? Boolean(run.captchaActive) : verificationPage === page;
+  if (wasActive === active) return;
+  if (run) run.captchaActive = active;
+  else verificationPage = active ? page : null;
+
+  if (active || page === activePage) toggleBrowserVisibility(active ? 5 : 0);
+  if (active && page && !page.isClosed()) page.bringToFront().catch(() => {});
+  const message = active ? tS('captchaWait') : undefined;
+  broadcast({ event: 'captcha_required', ...(run && describeRun(run)), active, message });
+  if (active) broadcast({ event: 'agent_status', ...(run && describeRun(run)), text: message });
+}
+
+function stopLoginWatchdog() {
+  clearInterval(loginCheckTimer);
+  loginCheckTimer = null;
+}
+
 function startLoginWatchdog() {
-  if (loginCheckTimer) { clearInterval(loginCheckTimer); loginCheckTimer = null; }
-  loginCheckTimer = setInterval(async () => {
-    if (!activePage || activePage.isClosed()) { clearInterval(loginCheckTimer); loginCheckTimer = null; return; }
+  stopLoginWatchdog();
+  const timer = setInterval(async () => {
     const page = activePage;
-    const st = await detectDeepSeekAuthState(page);
-    if (page !== activePage) return;
-    if (st.ok) {
-      clearInterval(loginCheckTimer);
-      loginCheckTimer = null;
-      await switchToBackground();
-      broadcast({ event: 'agent_status', text: tS('reloginDone') });
+    if (!page || page.isClosed() || (activeProvider && activeProvider !== 'deepseek')) {
+      stopLoginWatchdog();
+      return;
     }
-  }, 3000);
+    if (activeRun || runtimeWork.size) return;
+    const diag = await diagnoseSession(page);
+    if (timer !== loginCheckTimer || page !== activePage || activeRun || runtimeWork.size) return;
+    if (isVerificationRequired(diag)) {
+      setDeepSeekVerification(true, page);
+      return;
+    }
+    if (verificationPage === page) setDeepSeekVerification(false, page);
+    if (diag.ok) {
+      stopLoginWatchdog();
+      await switchToBackground(diag);
+      if (page === activePage && !activeRun) broadcast({ event: 'agent_status', text: tS('reloginDone') });
+    } else if (diag.status === 'suspended') {
+      stopLoginWatchdog();
+      broadcast({ event: 'error', message: diag.message });
+    }
+  }, 2500);
+  loginCheckTimer = timer;
 }
 
 let deepSeekRecoveryRunning = false;
-async function handleDeepSeekSessionExpired(source = 'check') {
+async function handleDeepSeekSessionExpired(source, run = null) {
+  if ((activeRun && activeRun !== run) || (activeProvider && activeProvider !== 'deepseek')) return false;
   if (deepSeekRecoveryRunning) return true;
   deepSeekRecoveryRunning = true;
   try {
-    console.warn(`🔐 [${source}] DeepSeek session expired / window missing — recovery flow started.`);
-    
-    if (!browserContext || !activePage || activePage.isClosed()) {
-      try {
-        await acquireProviderPage('deepseek');
-      } catch (e) {
-        broadcast({ event: 'error', message: tS('closed') });
-        return false;
-      }
+    const page = activePage;
+    if (!page || page.isClosed()) return false;
+    const auth = await detectDeepSeekAuthState(page);
+    if (page !== activePage || (activeRun && activeRun !== run) || run?.signal.aborted) return false;
+    if (auth.status === 'login_page' && !/\/sign_in|\/login/i.test(page.url())) {
+      await page.goto(DEEPSEEK_LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
     }
-    
-    try {
-      const st = await detectDeepSeekAuthState(activePage);
-      const url = activePage.url();
-      if (st.status === 'login_page' || st.status === 'closed') {
-        if (!/\/sign_in|\/login/i.test(url)) {
-          await activePage.goto(DEEPSEEK_LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 15000 });
-          await activePage.waitForTimeout(800);
-        }
-      } else if (st.status === 'no_input' && !url.includes('chat.deepseek.com')) {
-        await activePage.goto('https://chat.deepseek.com/', { waitUntil: 'domcontentloaded', timeout: 15000 });
-      }
-    } catch (e) { console.warn('login navigate warning:', e.message); }
-    
+    if (page !== activePage || (activeRun && activeRun !== run) || run?.signal.aborted) return false;
     deepseekStatus = 'connecting'; activeProvider = 'deepseek'; broadcastProviders();
     toggleBrowserVisibility(5);
+    page.bringToFront().catch(() => {});
     broadcast({ event: 'login_browser_opened', provider: 'deepseek', message: tS('sessionExpired') });
-    broadcast({ event: 'agent_status', text: tS('sessionExpired') });
-    logTerminal('DeepSeek session expired — window shown on login page; waiting for user login.', 'err');
-    
+    broadcast({ event: 'agent_status', ...(run && describeRun(run)), text: tS('sessionExpired') });
+    logTerminal('DeepSeek requires sign-in (' + source + ').', 'err');
     startLoginWatchdog();
     return true;
   } finally {
@@ -1261,6 +1341,20 @@ async function handleDeepSeekSessionExpired(source = 'check') {
   }
 }
 
+async function waitForDeepSeekVerification(page, run) {
+  const deadline = Date.now() + 180000;
+  setDeepSeekVerification(true, page, run);
+  try {
+    let diag;
+    do {
+      await delay(800, undefined, { signal: run.signal });
+      diag = await diagnoseSession(page);
+    } while (Date.now() < deadline && page === activePage && isVerificationRequired(diag));
+    return diag;
+  } finally {
+    setDeepSeekVerification(false, page, run);
+  }
+}
 
 async function diagnoseSession(page) {
   if (!page || page.isClosed()) {
@@ -1270,6 +1364,11 @@ async function diagnoseSession(page) {
   try {
     const url = page.url();
     const title = await page.title().catch(() => '');
+
+    const earlyAuth = await detectDeepSeekAuthState(page);
+    if (earlyAuth.status === 'login_page') {
+      return { ok: false, status: 'not_logged_in', message: tS('sessionExpired'), url, title };
+    }
 
     
     const isCloudflare = await page.evaluate(() => {
@@ -1338,31 +1437,36 @@ async function diagnoseSession(page) {
 
     
     const hasCaptcha = await page.evaluate(() => {
-      const inputEl = document.querySelector('#chat-input, textarea#chat-input, textarea, [contenteditable="true"]');
-      const isInputReady = inputEl && !inputEl.hasAttribute('disabled') && inputEl.offsetParent !== null;
+      const isElemTrulyVisible = (el) => {
+        if (!el) return false;
+        let cur = el;
+        while (cur && cur.nodeType === 1) {
+          if (cur.getAttribute('aria-hidden') === 'true') return false;
+          const s = window.getComputedStyle(cur);
+          if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;
+          if (s.zIndex && parseInt(s.zIndex, 10) < 0) return false;
+          cur = cur.parentElement;
+        }
+        const r = el.getBoundingClientRect();
+        if (!r || r.width < 10 || r.height < 10) return false;
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 800;
+        return r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
+      };
 
-      const modalEl = document.querySelector('[role="dialog"], .ds-modal, .ds-dialog, .ds-modal-mask, [class*="modal-wrapper"], [class*="modal-overlay"]');
-      const isModalVisible = modalEl && (() => {
-        const s = window.getComputedStyle(modalEl);
-        return s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0';
-      })();
-
-      if (isInputReady && !isModalVisible) {
-        return false;
-      }
+      const cfOverlay = document.querySelector('#cf-overlay');
+      const dsPrompt = document.querySelector('.ds-hcaptcha-prompt');
+      if (isElemTrulyVisible(cfOverlay) || isElemTrulyVisible(dsPrompt)) return true;
 
       const iframes = Array.from(document.querySelectorAll('iframe'));
       return iframes.some(f => {
         const src = (f.getAttribute('src') || '').toLowerCase();
         const title = (f.getAttribute('title') || '').toLowerCase();
-        const isCaptchaSrc = src.includes('hcaptcha.com') || src.includes('challenges.cloudflare.com') || title.includes('hcaptcha');
+        const isCaptchaSrc = src.includes('hcaptcha.com') || src.includes('challenges.cloudflare.com') || title.includes('hcaptcha') || title.includes('cloudflare');
         if (!isCaptchaSrc) return false;
-
         const rect = f.getBoundingClientRect();
         if (rect.width < 120 || rect.height < 120) return false;
-
-        const s = window.getComputedStyle(f);
-        return s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0' && f.offsetParent !== null;
+        return isElemTrulyVisible(f);
       });
     }).catch(() => false);
 
@@ -1399,30 +1503,22 @@ async function checkIsLoggedIn(page) {
   }
 }
 
-async function switchToBackground() {
+async function switchToBackground(verified) {
   if (loginCheckTimer) {
     clearInterval(loginCheckTimer);
     loginCheckTimer = null;
   }
-  broadcast({ event: 'agent_status', text: 'Making browser invisible (Windows API)...' });
-  
-  
+  const page = activePage;
+  const diag = verified || await diagnoseSession(page);
+  if (!diag.ok || page !== activePage) return;
   toggleBrowserVisibility(0);
   logTerminal('Browser hidden; engine running in background.', 'sys');
-  
-    if (activePage && !activePage.isClosed()) {
-    const diag = await diagnoseSession(activePage);
-    if (diag.ok) {
-      broadcast({ event: 'logged_in', email: 'DeepSeek Active (Invisible)' });
-      broadcast({ event: 'agent_status', text: 'Ready! Invisible engine active.' });
-      deepseekStatus = 'connected'; activeProvider = 'deepseek'; broadcastProviders();
-      
-      const driver = new DeepSeekDriver(activePage);
-      const dtState = await driver.getDeepThinkState();
-      if (typeof dtState === 'boolean') {
-        broadcast({ event: 'deep_think_status', enabled: dtState });
-      }
-    }
+  broadcast({ event: 'logged_in', email: 'DeepSeek Active (Invisible)' });
+  broadcast({ event: 'agent_status', text: tS('readyEngine', 'DeepSeek') });
+  markConnected('deepseek');
+  const dtState = await new DeepSeekDriver(page).getDeepThinkState();
+  if (typeof dtState === 'boolean' && page === activePage) {
+    broadcast({ event: 'deep_think_status', enabled: dtState });
   }
 }
 
@@ -1431,7 +1527,8 @@ function broadcastProviders() {
 }
 async function parkAndCloseDeepSeek() {
   clearStagingState('deepseek');
-  if (loginCheckTimer) { clearInterval(loginCheckTimer); loginCheckTimer = null; }
+  stopLoginWatchdog();
+  if (verificationPage) setDeepSeekVerification(false, verificationPage);
   if (browserContext) {
     try { await releaseProviderContext(browserContext); } catch {}
     browserContext = null; activePage = null;
@@ -1548,16 +1645,28 @@ async function ensureProviderConnected(provider) {
     return { ok: false, status: diag.status, message: diag.message };
   }
 
-  const diag = await diagnoseSession(activePage);
+  const page = activePage;
+  const deadline = Date.now() + 5000;
+  let diag = await diagnoseSession(page);
+  while (page === activePage && ['loading', 'no_input'].includes(diag.status) && Date.now() < deadline) {
+    await delay(350);
+    diag = await diagnoseSession(page);
+  }
   if (diag.ok) { deepseekStatus = 'connected'; activeProvider = 'deepseek'; broadcastProviders(); await flushStaging('deepseek').catch(() => {}); return { ok: true }; }
   deepseekStatus = 'connecting'; activeProvider = 'deepseek'; broadcastProviders();
   if (diag.status === 'not_logged_in' || diag.status === 'login_page') {
     await handleDeepSeekSessionExpired('ensure_provider');
     return { ok: false, status: diag.status, message: tS('sessionExpired') };
   }
+  if (isVerificationRequired(diag)) setDeepSeekVerification(true, page);
+  else if (diag.status === 'suspended') broadcast({ event: 'error', message: diag.message });
+  else {
+    toggleBrowserVisibility(5);
+    broadcast({ event: 'login_browser_opened', provider: 'deepseek', message: diag.message });
+  }
+  if (diag.status !== 'suspended') startLoginWatchdog();
   return { ok: false, status: diag.status, message: diag.message };
 }
-// ►►► END NEW
 
 async function parkAndCloseChatGpt() {
   clearStagingState('chatgpt');
@@ -1792,6 +1901,16 @@ function attachRunToSession(run, sessionId) {
 
 async function executePrompt(data, run) {
   const provider = run.provider;
+  const limit = PROMPT_CHAR_LIMITS[provider];
+  if (typeof data.prompt !== 'string') throw new Error('A text prompt is required.');
+  if (data.prompt.length > limit) {
+    const name = provider === 'gemini' ? 'Gemini' : provider === 'chatgpt' ? 'ChatGPT' : 'DeepSeek';
+    const message = currentLang === 'fa'
+      ? `طول پیام (${data.prompt.length}) از سقف مجاز ${name} (${limit} کاراکتر) بیشتر است.`
+      : `Message length (${data.prompt.length}) exceeds the ${limit}-character limit for ${name}.`;
+    emit({ event: 'error', message, requestId: data.requestId });
+    return;
+  }
   function emit(event) {
     if (activeRun !== run || run.signal.aborted) return;
     if (event.event === 'task_finished' || event.event === 'task_stopped') {
@@ -1858,7 +1977,19 @@ async function executePrompt(data, run) {
       detail = unlinkedHistoryDetail;
     } else {
       page = await prepareProviderPage(provider, conversationUrl);
+      if (provider === 'deepseek' && verificationPage === page) setDeepSeekVerification(false, page);
       status = saved ? await savedAccess(saved) : diagnosisStatus(await diagnoses[provider](page));
+      if (provider === 'deepseek' && status === 'temporary') {
+        const diag = await diagnoseSession(page);
+        if (isVerificationRequired(diag)) {
+          const settled = await waitForDeepSeekVerification(page, run);
+          if (settled.ok) emit({ event: 'agent_status', text: tS('captchaResolved') });
+          status = settled.ok && saved ? await savedAccess(saved) : diagnosisStatus(settled);
+          if (!settled.ok) detail = settled.message;
+        }
+      }
+      run.signal.throwIfAborted();
+      if (provider === 'deepseek' && status === 'sign_in') await handleDeepSeekSessionExpired('send_prompt', run);
       if (status === 'ready' && isFirstMessage && !isNewPage(provider, page.url())) {
         invalidateUploadedFiles(provider);
         const opened = await makeDriver(provider).startNewChat();
@@ -1893,14 +2024,13 @@ async function executePrompt(data, run) {
    }
    treeSnapshots.set(currentSessionId, projectTree);
 
-   emit({ event: 'agent_status', text: 'Preparing coding mission...' });
+   emit({ event: 'agent_status', text: tS('preparingTask') });
 
    const thinkingLevel = ['low','medium','high'].includes(String(data.thinkingLevel || '').toLowerCase())
      ? String(data.thinkingLevel).toLowerCase()
      : geminiThinkingLevel;
    const chatgptThink = typeof data.chatgptThink === 'boolean' ? data.chatgptThink : chatgptThinkEnabled;
 
-  let promptSent = false;
   const captureConversation = (url) => {
     if (conversationUrl || !conversationPath(provider, url)) return;
     conversationUrl = url;
@@ -2009,7 +2139,7 @@ async function executePrompt(data, run) {
       }
 
       if (event === 'provider_prompt_sent') {
-        promptSent = true;
+        run.promptSent = true;
         captureConversation(payload.url);
         sessionStore.appendMessage(taskSessionId, {
           role: 'user',
@@ -2029,6 +2159,10 @@ async function executePrompt(data, run) {
       if (run.signal.aborted && !(event === 'agent_message' && payload.edits?.length)) return;
       if (event === 'run_step') {
         runStep(run, payload.text);
+        return;
+      }
+       if (event === 'captcha_state') {
+        setDeepSeekVerification(payload.active, page, run);
         return;
       }
        if (event === 'network_retry') {
@@ -2151,11 +2285,11 @@ async function executePrompt(data, run) {
     if (run.signal.aborted) return;
     console.error('Agent execution error:', err.message);
     if (err.code === 'PROVIDER_CHAT_CHANGED') {
-      accessFailure('temporary', err.message, promptSent ? undefined : data.requestId);
+      accessFailure('temporary', err.message, run.promptSent ? undefined : data.requestId);
     }
 
     if (err.code === 'DS_SESSION_EXPIRED' || (err.message && err.message.includes('DS_SESSION_EXPIRED'))) {
-      await handleDeepSeekSessionExpired('mid-task');
+      await handleDeepSeekSessionExpired('mid-task', run);
       emit({ event: 'error', message: tS('sessionExpiredTask') });
       emit({ event: 'task_stopped', message: tS('sessionExpiredTask') });
       return;
@@ -2172,10 +2306,12 @@ async function executePrompt(data, run) {
 
 
     if (err.code === 'CAPTCHA_REQUIRED' || (err.message && err.message.includes('CAPTCHA_REQUIRED'))) {
+      if (run.captchaActive) setDeepSeekVerification(false, page, run);
+      toggleBrowserVisibility(5, path.basename(profileDirs[provider]));
+      if (!page.isClosed()) page.bringToFront().catch(() => {});
+      if (provider === 'deepseek') startLoginWatchdog();
 
-      toggleBrowserVisibility(5);
-
-      const alertMsg = tS('captchaRequired');
+      const alertMsg = tS(provider === 'deepseek' ? 'captchaRequired' : 'cfChallenge');
       logTerminal('Security CAPTCHA detected. Browser window brought to front.', 'err');
       emit({ event: 'agent_status', text: alertMsg });
       emit({ event: 'error', message: alertMsg });
@@ -2190,8 +2326,9 @@ async function executePrompt(data, run) {
 
     emit({ event: 'error', message: safeMessage });
   } finally {
-    if (promptSent && !page.isClosed()) captureConversation(page.url());
-    if (promptSent && !conversationUrl) accessFailure('missing', unlinkedHistoryDetail);
+    if (run.captchaActive) setDeepSeekVerification(false, page, run);
+    if (run.promptSent && !page.isClosed()) captureConversation(page.url());
+    if (run.promptSent && !conversationUrl) accessFailure('missing', unlinkedHistoryDetail);
   }
 }
 
@@ -2201,7 +2338,7 @@ const runtimeChanges = new Set([
   'switch_provider_account', 'login', 'open_browser', 'connect_gemini', 'open_gemini_browser', 'connect_chatgpt', 'open_chatgpt_browser',
   'logout', 'logout_gemini', 'logout_chatgpt', 'confirm_login', 'new_chat', 'load_session', 'delete_session',
   'stage_attachments', 'unstage_attachment', 'sync_with_deepseek', 'open_workspace', 'set_workspace', 'start_scratch',
-  'set_deep_think', 'set_chatgpt_think', 'set_thinking_level', 'set_default_provider'
+  'set_deep_think', 'set_chatgpt_think', 'set_thinking_level', 'set_default_provider', 'diagnose'
 ]);
 
 wss.on('connection', (ws) => {
@@ -2209,7 +2346,9 @@ wss.on('connection', (ws) => {
   let requestedNavigationId;
   const runningSession = activeRun?.sessionId ? sessionStore.loadSession(activeRun.sessionId, 30) : null;
   ws.send(JSON.stringify({ event: 'execution_state', session: runningSession, run: activeRun && describeRun(activeRun), commandId: termShell?.id || null, cwd: termCwd,
-    pendingPatches: pendingPatch?.summaries, pendingCommand: pendingCommand?.command, capabilities: { runActivity: true, gitChanges: true } }));
+    pendingPatches: pendingPatch?.summaries || [], pendingCommand: pendingCommand?.command || null,
+    captcha: activeRun?.captchaActive || verificationPage ? { active: true, message: tS('captchaWait') } : null,
+    capabilities: { runActivity: true, gitChanges: true } }));
   console.log('🔌 MagNum UI connected to Engine');
   
   ws.on('message', async (raw) => {
@@ -2246,9 +2385,14 @@ wss.on('connection', (ws) => {
     };
     if (Object.hasOwn(connectActions, data.action)) {
       const provider = connectActions[data.action];
-      await ensureProviderConnected(provider);
-      toggleBrowserVisibility(5, path.basename(profileDirs[provider]));
-      await providerPage(provider)?.bringToFront();
+      try {
+        await ensureProviderConnected(provider);
+        toggleBrowserVisibility(5, path.basename(profileDirs[provider]));
+        await providerPage(provider)?.bringToFront();
+      } catch (error) {
+        markDisconnected(provider);
+        ws.send(JSON.stringify({ event: 'error', message: tS('openBrowserFailed', error.message) }));
+      }
     }
     if (data.action === 'switch_provider_account' && Object.hasOwn(profileDirs, data.provider)) {
       const provider = data.provider;
@@ -2307,6 +2451,10 @@ wss.on('connection', (ws) => {
 
     if (data.action === 'set_language') {
       currentLang = data.lang === 'fa' ? 'fa' : 'en';
+      if (activeRun?.agent) {
+        activeRun.agent.lang = currentLang;
+        activeRun.agent.driver.lang = currentLang;
+      }
     }
 
     if (data.action === 'set_thinking_level') {
@@ -2332,6 +2480,14 @@ wss.on('connection', (ws) => {
       const diag = activeProvider === 'gemini' ? await diagnoseGeminiSession(activeGeminiPage)
         : activeProvider === 'chatgpt' ? await diagnoseChatGptSession(activeChatGptPage)
         : await diagnoseSession(activePage);
+      if ((!activeProvider || activeProvider === 'deepseek') && activePage) {
+        if (isVerificationRequired(diag)) {
+          setDeepSeekVerification(true, activePage);
+          startLoginWatchdog();
+        } else if (diag.status === 'not_logged_in') {
+          await handleDeepSeekSessionExpired('diagnose');
+        }
+      }
       broadcast({ event: 'diagnostic_result', ...diag });
     }
 
@@ -2343,10 +2499,9 @@ wss.on('connection', (ws) => {
       
       pendingPatch = null;
       pendingCommand = null;
-      if (loginCheckTimer) {
-        clearInterval(loginCheckTimer);
-        loginCheckTimer = null;
-      }
+      stopLoginWatchdog();
+      if (verificationPage) setDeepSeekVerification(false, verificationPage);
+      // The profile may be open in a browser which this engine only attached to.
       if (browserContext) {
         try { await releaseProviderContext(browserContext); } catch {}
         browserContext = null;
@@ -2356,7 +2511,7 @@ wss.on('connection', (ws) => {
       if (activeProvider === 'deepseek') activeProvider = null;
       broadcastProviders();
       broadcast({ event: 'logged_out' });
-      broadcast({ event: 'agent_status', text: 'Disconnected. Saved profile kept for auto-reconnect.' });
+      broadcast({ event: 'agent_status', text: tS('disconnectedKept', 'DeepSeek') });
       logTerminal('Disconnected from DeepSeek (profile preserved).', 'sys');
     }
 
@@ -2371,9 +2526,9 @@ wss.on('connection', (ws) => {
          pushRecentWorkspace(targetPath);
          await saveLastWorkspace(targetPath);
          logTerminal(`Workspace loaded: ${targetPath}`, 'sys');
-         broadcast({ event: 'agent_status', text: `Workspace loaded: ${path.basename(targetPath)}` });
+         broadcast({ event: 'agent_status', text: tS('workspaceLoaded', path.basename(targetPath)) });
       } catch (err) {
-        broadcast({ event: 'error', message: `خطا در اسکن پروژه: ${err.message}` });
+        broadcast({ event: 'error', message: tS('workspaceScanErr', err.message) });
       }
     }
 
@@ -2417,15 +2572,16 @@ wss.on('connection', (ws) => {
       const run = {
         id: crypto.randomUUID(), provider, sessionId: currentSessionId,
         accountKey: profileKey(provider),
+        promptSent: false,
         controller, signal: controller.signal, finalEvent: { event: 'task_stopped', message: 'Run ended before completion.' }
       };
       activeRun = run;
       try {
         sessionStore.startRun(run);
         run.activityStarted = true;
-        activityChanged(run);
         const session = run.sessionId ? sessionStore.loadSession(run.sessionId, 30) : null;
         broadcast({ event: 'run_started', ...describeRun(run), session, requestId: data.requestId });
+        activityChanged(run);
         await Promise.all(runtimeWork);
         run.signal.throwIfAborted();
         if (Object.hasOwn(data, 'sessionId') && data.sessionId !== currentSessionId) {
@@ -2437,7 +2593,7 @@ wss.on('connection', (ws) => {
       } catch (err) {
         if (!run.signal.aborted) {
           if (run.activityStarted) recordActivity(run, 'error', { message: err.message });
-          broadcast({ event: 'error', ...describeRun(run), message: err.message });
+          broadcast({ event: 'error', ...describeRun(run), requestId: data.requestId, message: err.message });
           run.finalEvent = { event: 'task_stopped', message: err.message };
         }
       } finally {
@@ -2450,7 +2606,7 @@ wss.on('connection', (ws) => {
         pendingPatch = null;
         pendingCommand = null;
         const final = run.signal.aborted
-          ? { event: 'task_stopped', message: shuttingDown ? 'Engine closed during the run.' : 'Task stopped by user.' }
+          ? { event: 'task_stopped', message: shuttingDown ? 'Engine closed during the run.' : tS('taskStopped') }
           : run.finalEvent;
         const outcome = run.signal.aborted ? (shuttingDown ? 'interrupted' : 'stopped')
           : final.outcome || (final.event === 'task_finished' ? 'completed' : 'failed');
@@ -2463,7 +2619,7 @@ wss.on('connection', (ws) => {
           }
         }
         activeRun = null;
-        broadcast({ ...describeRun(run), ...final });
+        broadcast({ ...describeRun(run), ...final, requestId: data.requestId, promptSent: run.promptSent });
       }
       return;
     }
@@ -2558,13 +2714,12 @@ wss.on('connection', (ws) => {
      }
 
     if (data.action === 'sync_with_deepseek') {
-      const purgedCount = 0;
       const refreshed = await sessionStore.getSessions();
       broadcast({
         event: 'sync_completed',
-        purgedCount,
+        purgedCount: 0,
         sessions: refreshed,
-         message: tS('syncDone', purgedCount)
+        message: tS('syncDone')
       });
       broadcast({ event: 'agent_status', text: 'Ready.' });
     }
@@ -2722,11 +2877,11 @@ wss.on('connection', (ws) => {
           if (typeof currentTools.setLogger === 'function') currentTools.setLogger((line, kind) => logTerminal(line, kind));
           const tree = await scanWorkspaceTree(p);
           broadcast({ event: 'workspace_loaded', path: p, tree });
-          broadcast({ event: 'agent_status', text: `Workspace loaded: ${path.basename(p)}` });
+          broadcast({ event: 'agent_status', text: tS('workspaceLoaded', path.basename(p)) });
           pushRecentWorkspace(p);
           if (typeof saveLastWorkspace === 'function') saveLastWorkspace(p);
         } catch (err) {
-          broadcast({ event: 'error', message: `Failed to open workspace: ${err.message}` });
+          broadcast({ event: 'error', message: tS('workspaceOpenErr', err.message) });
         }
       }
       if (data.action === 'start_scratch') {
@@ -2739,9 +2894,9 @@ wss.on('connection', (ws) => {
           const tree = await scanWorkspaceTree(scratchDir);
           broadcast({ event: 'workspace_loaded', path: scratchDir, tree });
           logTerminal(`Scratch workspace created: ${scratchDir}`, 'sys');
-          broadcast({ event: 'agent_status', text: 'Scratch workspace ready — agent can build from zero.' });
+          broadcast({ event: 'agent_status', text: tS('scratchReady') });
         } catch (err) {
-          broadcast({ event: 'error', message: `Failed to create scratch workspace: ${err.message}` });
+          broadcast({ event: 'error', message: tS('scratchErr', err.message) });
         }
       }
         if (data.action === 'embedded_navigate_ack' || data.action === 'embedded_read_ack') {
@@ -2752,7 +2907,7 @@ wss.on('connection', (ws) => {
       if (pendingPatch) recordActivity(activeRun, 'approval', { action: 'patch_file', status: 'approved' }, 'Processing patch approval');
       activeRun.agent?.resolvePendingPatch(true);
       if (pendingPatch) { editStore.setStatus(pendingPatch.ids, 'applied'); pendingPatch = null; }
-      broadcast({ event: 'patch_result', runId: data.runId, success: true, message: 'Patch approved by user.' });
+      broadcast({ event: 'patch_result', runId: data.runId, success: true, message: tS('patchApproved') });
     }
 
     if (data.action === 'revert_edits') {
@@ -2789,21 +2944,21 @@ wss.on('connection', (ws) => {
       if (pendingPatch) recordActivity(activeRun, 'approval', { action: 'patch_file', status: 'rejected' }, 'Processing patch approval');
       activeRun.agent?.resolvePendingPatch(false);
       if (pendingPatch) { editStore.setStatus(pendingPatch.ids, 'rejected'); pendingPatch = null; }
-      broadcast({ event: 'patch_result', runId: data.runId, success: false, message: 'Patch rejected by user.' });
+      broadcast({ event: 'patch_result', runId: data.runId, success: false, message: tS('patchRejected') });
     }
 
     if (data.action === 'approve_command') {
       if (pendingCommand) recordActivity(activeRun, 'approval', { action: 'execute_command', status: 'approved', target: pendingCommand.command }, 'Processing command approval');
       activeRun.agent?.resolvePendingCommand(true);
       pendingCommand = null;
-      broadcast({ event: 'command_result', runId: data.runId, success: true, message: 'Command approved by user.' });
+      broadcast({ event: 'command_result', runId: data.runId, success: true, message: tS('commandApproved') });
     }
 
     if (data.action === 'reject_command') {
       if (pendingCommand) recordActivity(activeRun, 'approval', { action: 'execute_command', status: 'rejected', target: pendingCommand.command }, 'Processing command approval');
       activeRun.agent?.resolvePendingCommand(false);
       pendingCommand = null;
-      broadcast({ event: 'command_result', runId: data.runId, success: false, message: 'Command rejected by user.' });
+      broadcast({ event: 'command_result', runId: data.runId, success: false, message: tS('commandRejected') });
     }
 
     if (data.action === 'get_message_edits') {
@@ -2817,7 +2972,7 @@ wss.on('connection', (ws) => {
     } catch (err) {
       console.error('[ws message] handler error:', err && (err.stack || err.message || err));
       try {
-        broadcast({ event: 'error', message: `Handler error: ${err && err.message ? err.message : String(err)}` });
+        broadcast({ event: 'error', message: tS('handlerErr', err && err.message ? err.message : String(err)) });
       } catch {}
     } finally {
       if (change) { runtimeWork.delete(change); finishChange(); }
@@ -2851,9 +3006,7 @@ wss.on('connection', (ws) => {
         if (typeof dtState === 'boolean') {
           ws.send(JSON.stringify({ event: 'deep_think_status', enabled: dtState }));
         }
-      } else if (diag.status === 'not_logged_in') {
-        
-        deepseekStatus = 'connecting'; broadcastProviders();
+      } else if (diag.status === 'not_logged_in' && !activeRun && !runtimeWork.size) {
         startLoginWatchdog();
       }
     } else {
@@ -2871,6 +3024,7 @@ let autoRestoreStarted = false;
 async function autoRestoreDefaultProvider(provider) {
   if (autoRestoreStarted) return;
   autoRestoreStarted = true;
+  if (activeProvider || browserContext || geminiContext || chatgptContext) return;
   const prov = provider === 'chatgpt' ? 'chatgpt' : provider === 'gemini' ? 'gemini' : 'deepseek';
   defaultProvider = prov;
   try { await fs.access(profileDirs[prov]); } catch { return; }

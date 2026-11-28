@@ -45,9 +45,15 @@ test('two clients, scoped process trees, reconnect and retry', { skip: !['linux'
     const ws = new WebSocket(`ws://127.0.0.1:${read('.backend-port')}?token=${read('.ws-token')}`);
     sockets.push(ws);
     const events = [];
-    ws.on('message', msg => events.push(JSON.parse(msg)));
+    const received = [];
+    ws.on('message', msg => {
+      const event = JSON.parse(msg);
+      events.push(event);
+      received.push(event);
+    });
     await once(ws, 'open');
     return {
+      received,
       send: (action, fields = {}) => ws.send(JSON.stringify({ action, ...fields })),
       event: (name, match = () => true) => until(() => {
         const index = events.findIndex(e => e.event === name && match(e));
@@ -119,6 +125,62 @@ test('two clients, scoped process trees, reconnect and retry', { skip: !['linux'
   c.send('terminal_interrupt', { commandId: term.commandId });
   await c.event('terminal_live_output', e => e.line === 'retry');
   await c.event('terminal_prompt', e => e.commandId !== term.commandId);
+
+  const verification = path.join(dir, 'verification');
+  fs.writeFileSync(verification, '');
+  c.send('send_prompt', { prompt: 'cancel before verification', requestId: 'verification-stop' });
+  const waiting = await c.event('run_started', e => e.requestId === 'verification-stop');
+  await c.event('captcha_required', e => e.active && e.runId === waiting.runId);
+  const d = await connect();
+  const verificationSnapshot = await d.event('execution_state');
+  assert.equal(d.received[0].event, 'execution_state');
+  assert.equal(verificationSnapshot.run.runId, waiting.runId);
+  assert.equal(verificationSnapshot.captcha.active, true);
+  d.send('new_chat', { provider: 'deepseek', navigationId: 1 });
+  assert.equal((await d.event('runtime_busy')).runId, waiting.runId);
+  d.send('stop_task', { runId: waiting.runId });
+  const stopped = await d.event('task_stopped', e => e.runId === waiting.runId);
+  assert.equal(stopped.requestId, 'verification-stop');
+  assert.equal(stopped.promptSent, false);
+  assert.ok(d.received.slice(0, d.received.indexOf(stopped))
+    .some(e => e.event === 'captcha_required' && !e.active && e.runId === waiting.runId));
+
+  d.send('send_prompt', { prompt: 'x'.repeat(65001), requestId: 'too-long' });
+  const oversized = await d.event('error', e => e.requestId === 'too-long');
+  assert.match(oversized.message, /65000-character limit/);
+  await d.event('task_stopped', e => e.runId === oversized.runId);
+
+  d.send('send_prompt', { prompt: 'resume after verification', requestId: 'verification-resume' });
+  const resuming = await d.event('run_started', e => e.requestId === 'verification-resume');
+  await d.event('captcha_required', e => e.active && e.runId === resuming.runId);
+  fs.unlinkSync(verification);
+  const finished = await d.event('task_finished', e => e.runId === resuming.runId);
+  assert.equal(finished.requestId, 'verification-resume');
+  assert.equal(finished.promptSent, true);
+  d.send('load_session', { sessionId: resuming.sessionId, navigationId: 2 });
+  const loaded = await d.event('session_loaded', e => e.navigationId === 2);
+  assert.equal((await d.event('session_access', e => e.navigationId === 2)).status, 'ready');
+  const prompts = loaded.session.messages.filter(message => message.role === 'user').map(message => message.text);
+  assert.ok(prompts.includes('resume after verification'));
+  assert.ok(!prompts.includes('cancel before verification'));
+  assert.ok(prompts.every(prompt => prompt.length <= 65000));
+});
+
+test('a provider rate-limit reply ends the agent run with a failed outcome', async () => {
+  const CodingAgent = require(path.join(backend, 'agent'));
+  const events = [];
+  const driver = {
+    async sendMessage() {},
+    async getChatUrl() { return 'https://aistudio.google.com/prompts/test'; },
+    async waitForCompletion() { return 'You have reached your rate limit. Please try again later.'; }
+  };
+  const agent = new CodingAgent(driver, {}, (event, payload) => events.push({ event, ...payload }));
+  await agent.run('hello', { provider: 'gemini', projectTree: '', lang: 'fa' });
+  assert.ok(events.some(e => e.event === 'gemini_rate_limit'));
+  const finished = events.filter(e => e.event === 'task_finished');
+  assert.equal(finished.length, 1);
+  assert.equal(finished[0].outcome, 'failed');
+  assert.match(finished[0].summary, /[\u0600-\u06FF]/);
 });
 
 test('a command timeout cleans up before the next MCP command', async t => {

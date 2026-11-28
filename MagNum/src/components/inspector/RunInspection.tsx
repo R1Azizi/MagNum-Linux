@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { GitResult, GitLayer, ModelProvider, RunActivity, RunActivityEvent, RunSummary, EditDetail } from '../../types';
+import { GitResult, GitLayer, InspectionCapabilities, ModelProvider, RunActivity, RunActivityEvent, RunSummary, EditDetail } from '../../types';
 import { LocalRunActivity } from '../../hooks/localRunActivity';
+import { translations, type Language } from '../../i18n/translations';
 import { formatDuration } from '../../utils/time';
 import { DiffView, EditSummaryRows } from '../shared/EditDiff';
 import './RunInspection.css';
@@ -13,7 +14,7 @@ export interface InspectionContext {
   workspace: string;
   revision: number;
   connected: boolean;
-  capabilities: { runActivity: boolean; gitChanges: boolean };
+  capabilities: InspectionCapabilities;
   request: Request;
   localActivity: LocalRunActivity;
 }
@@ -164,15 +165,16 @@ function ActivityEntry({ entry }: { entry: RunActivityEvent }) {
         {new Date(entry.ts).toLocaleTimeString()}
       </time>
     </div>
-    {entry.target && <div className="code-font inspection-target">{entry.target}</div>}
+    {entry.target && <div className="code-font inspection-target" dir="ltr">{entry.target}</div>}
     {(entry.exitCode != null || entry.signal) && <div>{entry.exitCode != null ? 'Exit code ' + entry.exitCode : entry.signal}</div>}
     {entry.message && entry.type !== 'file_edit' && entry.message !== titles[entry.type] && <div>{entry.message}</div>}
     {entry.hadOutput && !entry.output && <div>Command output expired.</div>}
-    {entry.output && <details><summary>Command output</summary><pre className="code-font">{entry.output}</pre></details>}
+    {entry.output && <details><summary>Command output</summary><pre className="code-font" dir="ltr">{entry.output}</pre></details>}
   </li>;
 }
 
-export function ActivityPanel({ state }: { state: InspectionRuns }) {
+export function ActivityPanel({ state, lang }: { state: InspectionRuns; lang: Language }) {
+  const t = translations[lang];
   const run = state.details;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -182,16 +184,16 @@ export function ActivityPanel({ state }: { state: InspectionRuns }) {
     return () => clearInterval(timer);
   }, [run?.runId, run?.endedAt, state.connected]);
 
-  return <section className="inspection-panel" aria-label="Run activity">
+  return <section className="inspection-panel" aria-label={t.runActivity} dir={lang === 'fa' ? 'rtl' : 'ltr'}>
     <RunPicker state={state} />
     {state.selected && !run && !state.requestError && <p>{state.connected ? 'Loading activity…' : 'Waiting for the engine to reconnect.'}</p>}
     {run && <>
       <div className="inspection-status">
         <div className="inspection-row"><strong>{outcomeLabel(run, state.connected)}</strong>
-          <span>{formatDuration(Math.max(0, Math.floor(((run.endedAt ?? now) - run.startedAt) / 1000)))}</span>
+          <span>{formatDuration(Math.max(0, Math.floor(((run.endedAt ?? now) - run.startedAt) / 1000)), lang)}</span>
         </div>
-        {run.step && <div className="inspection-step">{run.step}</div>}
-        {run.workspace && <div className="code-font inspection-target" title="Run workspace">{run.workspace}</div>}
+        {run.step && <div className="inspection-step" dir="auto">{run.step}</div>}
+        {run.workspace && <div className="code-font inspection-target" title={t.runWorkspace} dir="ltr">{run.workspace}</div>}
         <div className="inspection-times">
           <span>Started {formatDate(run.startedAt)}</span>
           {run.endedAt && <span>{run.outcome === 'interrupted' ? 'Last recorded' : 'Ended'} {formatDate(run.endedAt)}</span>}
@@ -214,7 +216,7 @@ const gitStates: Record<string, string> = {
   A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', U: 'Unmerged', '?': 'Untracked'
 };
 
-function WorkspaceChanges({ context }: { context: InspectionContext }) {
+function WorkspaceChanges({ context, lang }: { context: InspectionContext; lang: Language }) {
   const { workspace, connected, request, activeRunId } = context;
   const [refresh, setRefresh] = useState(0);
   const [list, setList] = useState<{ workspace: string; result: GitResult }>();
@@ -246,7 +248,7 @@ function WorkspaceChanges({ context }: { context: InspectionContext }) {
   const diff = fileDiff?.key === key ? fileDiff.result : undefined;
   return <>
     <div className="inspection-row">
-      <span className="inspection-target" title={result?.status === 'ready' ? result.root : workspace}>{result?.status === 'ready' ? result.root : workspace}</span>
+      <span className="inspection-target" dir="ltr" title={result?.status === 'ready' ? result.root : workspace}>{result?.status === 'ready' ? result.root : workspace}</span>
       <button className="inspection-button" disabled={!connected} onClick={() => setRefresh(value => value + 1)}>Refresh</button>
     </div>
     {!connected && <p>Engine disconnected. Showing the last loaded changes.</p>}
@@ -259,7 +261,7 @@ function WorkspaceChanges({ context }: { context: InspectionContext }) {
         if (entry.state !== '??' && entry.state[0] !== ' ') layers.push('staged');
         if (entry.state !== '??' && entry.state[1] !== ' ') layers.push('unstaged');
         return <div key={entry.file} className="inspection-git-file">
-          <div className="code-font inspection-target">{entry.original ? entry.original + ' → ' : ''}{entry.file}</div>
+          <div className="code-font inspection-target" dir="ltr">{entry.original ? entry.original + ' → ' : ''}{entry.file}</div>
           <div className="inspection-actions">{layers.map(layer => {
             const selected = current?.file === entry.file && current.layer === layer;
             const state = entry.state[layer === 'unstaged' ? 1 : 0];
@@ -270,7 +272,7 @@ function WorkspaceChanges({ context }: { context: InspectionContext }) {
           })}</div>
           {current?.file === entry.file && (diff?.status === 'ready'
             ? (diff.diff?.length
-              ? <DiffView detail={{ id: 0, file: entry.file, added: 0, deleted: 0, diff: diff.diff, truncated: diff.truncated }} />
+              ? <DiffView detail={{ id: 0, file: entry.file, added: 0, deleted: 0, diff: diff.diff, truncated: diff.truncated }} lang={lang} />
               : <p>No textual patch is available for this change.</p>)
             : <p>{diff ? diff.message || gitMessages[diff.status] : connected ? 'Loading diff…' : 'Waiting for the engine to reconnect.'}</p>)}
         </div>;
@@ -280,26 +282,28 @@ function WorkspaceChanges({ context }: { context: InspectionContext }) {
   </>;
 }
 
-export function WorkspaceChangesPanel({ context, state, editDetails, requestEdits }: {
+export function WorkspaceChangesPanel({ context, state, editDetails, requestEdits, lang }: {
   context: InspectionContext; state: InspectionRuns; editDetails: Record<number, EditDetail>;
   requestEdits?: (ids: number[]) => void;
+  lang: Language;
 }) {
+  const t = translations[lang];
   const [section, setSection] = useState<'workspace' | 'run'>('workspace');
   const showWorkspace = context.capabilities.gitChanges && section === 'workspace';
   const applied = state.details?.edits?.filter(edit => edit.status !== 'reverted') || [];
   const reverted = state.details?.edits?.filter(edit => edit.status === 'reverted') || [];
-  return <section className="inspection-panel" aria-label="Changes">
+  return <section className="inspection-panel" aria-label={t.tabChanges} dir={lang === 'fa' ? 'rtl' : 'ltr'}>
     <div className="inspection-actions">
-      {context.capabilities.gitChanges && <button className="inspection-button" aria-pressed={section === 'workspace'} onClick={() => setSection('workspace')}>Workspace Git</button>}
-      <button className="inspection-button" aria-pressed={!showWorkspace} onClick={() => setSection('run')}>Run edits</button>
+      {context.capabilities.gitChanges && <button className="inspection-button" aria-pressed={section === 'workspace'} onClick={() => setSection('workspace')}>{t.workspaceGit}</button>}
+      <button className="inspection-button" aria-pressed={!showWorkspace} onClick={() => setSection('run')}>{t.runEdits}</button>
     </div>
-    {showWorkspace ? <WorkspaceChanges context={context} /> : <>
+    {showWorkspace ? <WorkspaceChanges context={context} lang={lang} /> : <>
       <RunPicker state={state} />
       {state.selected && !state.details && !state.requestError && <p>{state.connected ? 'Loading run edits…' : 'Waiting for the engine to reconnect.'}</p>}
-      {state.details?.workspace && <div className="code-font inspection-target" title="Run workspace">{state.details.workspace}</div>}
+      {state.details?.workspace && <div className="code-font inspection-target" title={t.runWorkspace} dir="ltr">{state.details.workspace}</div>}
       {state.details && !applied.length && !reverted.length && <p>No file diffs recorded for this run.</p>}
-      {applied.length > 0 && <EditSummaryRows key={state.selected} edits={applied} details={editDetails} onRequestIds={requestEdits} label="Edit" />}
-      {reverted.length > 0 && <EditSummaryRows key={state.selected + '-reverted'} edits={reverted} details={editDetails} onRequestIds={requestEdits} label="Reverted edit" />}
+      {applied.length > 0 && <EditSummaryRows key={state.selected} edits={applied} details={editDetails} onRequestIds={requestEdits} label="Edit" lang={lang} />}
+      {reverted.length > 0 && <EditSummaryRows key={state.selected + '-reverted'} edits={reverted} details={editDetails} onRequestIds={requestEdits} label="Reverted edit" lang={lang} />}
     </>}
   </section>;
 }

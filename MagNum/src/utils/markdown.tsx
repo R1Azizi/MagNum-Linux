@@ -33,15 +33,15 @@ export function formatInline(text: string): React.ReactNode {
       return (
         <code
           key={i}
+          dir="ltr"
           style={{
+            unicodeBidi: 'isolate',
             background: 'var(--bg-card)',
             padding: '2px 6px',
             borderRadius: '4px',
             fontSize: '12px',
             color: 'var(--code-text)',
-            fontFamily: 'var(--font-mono, "JetBrains Mono", monospace)',
-            direction: 'ltr',
-            unicodeBidi: 'isolate'
+            fontFamily: 'var(--font-mono, "JetBrains Mono", monospace)'
           }}
         >
           {token.slice(1, -1)}

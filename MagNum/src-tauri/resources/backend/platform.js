@@ -147,55 +147,102 @@ function runQuiet(bin, args) {
 }
 
 // state: 0 = hide, 5 = show (the ShowWindowAsync values the Windows code uses).
-// Finds the Chrome/Edge processes whose command line contains profileName and
+// Finds the browser processes using the provider's user-data directory and
 // minimizes / raises their windows. Linux: xdotool, else wmctrl (X11 or
 // XWayland windows only). Anything missing or failing is a silent no-op.
-async function setBrowserVisibility(state, profileName) {
+let visibilityQueue = Promise.resolve();
+async function setBrowserVisibility(state, profileDir) {
+  if (IS_MAC || !profileDir) return;
+  const profilePath = path.resolve(profileDir);
   if (IS_WIN) {
-    const psCode = `
+    const safeProfile = profilePath.replace(/'/g, "''");
+    const psCode = String.raw`
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class Win32 {
-    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+      [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+      public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+      [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+      [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+      [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+      [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+      [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+      [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+      [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+      [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+      [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+      [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+      [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+      [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+      [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 }
 "@
-$targetPids = (Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" | Where-Object { $_.CommandLine -match '${profileName}' } | Select-Object -ExpandProperty ProcessId)
+$profile = [Regex]::Escape('${safeProfile}')
+$profileArg = '(?:^|\s|")--user-data-dir=(?:"' + $profile + '"|' + $profile + '(?=\s|"|$))'
+$targetPids = (Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe' OR Name='chromium.exe'" | Where-Object { $_.CommandLine -match $profileArg } | Select-Object -ExpandProperty ProcessId)
+if (!$targetPids) { return }
 $found = $false
 for ($i=0; $i -lt 20; $i++) {
-    $found = $false
-    [Win32]::EnumWindows([Win32+EnumWindowsProc]{
-        param($hWnd, $lParam)
-        $wpid = 0
-        [Win32]::GetWindowThreadProcessId($hWnd, [ref]$wpid) | Out-Null
-        if ($targetPids -contains $wpid) {
-            [Win32]::ShowWindowAsync($hWnd, ${state}) | Out-Null
-            if (${state} -eq 5) { [Win32]::SetForegroundWindow($hWnd) | Out-Null }
-            $script:found = $true
-        }
-        return $true
-    }, [IntPtr]::Zero) | Out-Null
-    if ($found) { break }
-    Start-Sleep -Milliseconds 500
+      $found = $false
+      [Win32]::EnumWindows([Win32+EnumWindowsProc]{
+          param($hWnd, $lParam)
+          $wpid = 0
+          [Win32]::GetWindowThreadProcessId($hWnd, [ref]$wpid) | Out-Null
+          if ($targetPids -contains $wpid) {
+              $len = [Win32]::GetWindowTextLength($hWnd)
+              $r = New-Object Win32+RECT
+              [Win32]::GetWindowRect($hWnd, [ref]$r) | Out-Null
+              $w = $r.Right - $r.Left
+              $h = $r.Bottom - $r.Top
+              if ($len -gt 0 -and $w -gt 120 -and $h -gt 120) {
+                  if (${state} -eq 5) {
+                      if ([Win32]::IsIconic($hWnd)) { [Win32]::ShowWindow($hWnd, 9) | Out-Null }
+                      else { [Win32]::ShowWindow($hWnd, 5) | Out-Null }
+                      $fg = [Win32]::GetForegroundWindow()
+                      $fgTid = 0
+                      if ($fg -ne [IntPtr]::Zero) { [Win32]::GetWindowThreadProcessId($fg, [ref]$fgTid) | Out-Null }
+                      $curTid = [Win32]::GetCurrentThreadId()
+                      if ($fgTid -ne 0 -and $fgTid -ne $curTid) { [Win32]::AttachThreadInput($curTid, $fgTid, $true) | Out-Null }
+                      [Win32]::SetWindowPos($hWnd, [IntPtr](-1), 0, 0, 0, 0, 0x0001 -bor 0x0002 -bor 0x0040) | Out-Null
+                      [Win32]::SetWindowPos($hWnd, [IntPtr](-2), 0, 0, 0, 0, 0x0001 -bor 0x0002 -bor 0x0040) | Out-Null
+                      [Win32]::BringWindowToTop($hWnd) | Out-Null
+                      [Win32]::SetForegroundWindow($hWnd) | Out-Null
+                      if ($fgTid -ne 0 -and $fgTid -ne $curTid) { [Win32]::AttachThreadInput($curTid, $fgTid, $false) | Out-Null }
+                  } else {
+                      [Win32]::ShowWindowAsync($hWnd, ${state}) | Out-Null
+                  }
+                  $script:found = $true
+              }
+          }
+          return $true
+      }, [IntPtr]::Zero) | Out-Null
+      if ($found) { break }
+      Start-Sleep -Milliseconds 300
 }
-  `;
+`;
     const base64Code = Buffer.from(psCode, 'utf16le').toString('base64');
-    exec(`powershell -NoProfile -WindowStyle Hidden -EncodedCommand ${base64Code}`);
-    return;
+    const run = visibilityQueue.then(() => new Promise((resolve) => {
+      exec(`powershell -NoProfile -WindowStyle Hidden -EncodedCommand ${base64Code}`, { windowsHide: true, timeout: 10000 }, () => resolve());
+    }));
+    visibilityQueue = run.catch(() => {});
+    return run;
   }
-  if (IS_MAC || !profileName) return;
   try {
     const show = state === 5;
     const hasXdotool = (await runQuiet('xdotool', ['version'])) !== null;
     const hasWmctrl = !hasXdotool && (await runQuiet('wmctrl', ['-m'])) !== null;
     if (!hasXdotool && !hasWmctrl) return;
     for (let i = 0; i < 20; i++) {
-      const pids = new Set(((await runQuiet('pgrep', ['-f', '--', profileName])) || '')
-        .split('\n').map((s) => s.trim()).filter((s) => s && s !== String(process.pid)));
+      const candidates = ((await runQuiet('pgrep', ['-f', '--', '--user-data-dir'])) || '').trim().split('\n');
+      const pids = new Set(candidates.filter(pid => {
+        if (!/^\d+$/.test(pid) || pid === String(process.pid)) return false;
+        try {
+          const args = fsSync.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0');
+          return args.some((arg, index) => arg === '--user-data-dir=' + profilePath ||
+            (arg === '--user-data-dir' && args[index + 1] === profilePath));
+        } catch { return false; }
+      }));
       const ids = [];
       if (hasXdotool) {
         for (const pid of pids) {

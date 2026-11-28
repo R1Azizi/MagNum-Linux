@@ -6,7 +6,7 @@ import {
 import { SessionMeta } from '../../types';
 import { formatRelativeTime } from '../../utils/time';
 import { stripSkillPrefix } from '../../utils/skills';
-
+import { Language, translations } from '../../i18n/translations';
 import { NethersLogo } from '../shared/NethersLogo';
 import { RepoPickerMenu, isScratchPath } from '../shared/RepoPicker';
 import { isAndroid } from '../../utils/platform';
@@ -16,7 +16,6 @@ interface LeftSidebarProps {
   selectedProvider: string;
   sessions: SessionMeta[];
   currentSessionId: string | null;
-
   recentWorkspaces: string[];
   onNewChat: () => void;
   onOpenFolder: () => void;
@@ -28,6 +27,7 @@ interface LeftSidebarProps {
   onDeleteSession: (id: string) => void;
   onDiagnose: () => void;
   onToggleSidebar: () => void;
+  lang?: Language;
 }
 
 const iconBtn: React.CSSProperties = {
@@ -38,16 +38,19 @@ const iconBtn: React.CSSProperties = {
 const navBtn: React.CSSProperties = {
   display: 'flex', alignItems: 'center', gap: 8, background: 'transparent',
   border: 'none', color: 'var(--text-muted)', padding: '6px 8px',
-  borderRadius: 6, fontSize: 12.5, cursor: 'pointer', width: '100%', textAlign: 'left'
+  borderRadius: 6, fontSize: 12.5, cursor: 'pointer', width: '100%', textAlign: 'start'
 };
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   selectedProvider, activeWorkspace, sessions, currentSessionId, recentWorkspaces,
   onNewChat, onOpenFolder, onBrowseInApp, onOpenWorkspace, onStartScratch, onOpenFilters,
-  onLoadSession, onDeleteSession, onDiagnose, onToggleSidebar
+  onLoadSession, onDeleteSession, onDiagnose, onToggleSidebar, lang = 'en'
 }) => {
+  const t = translations[lang];
+  const isFa = lang === 'fa';
+  const textDir = isFa ? 'rtl' : 'ltr';
+
   const [popoverAnchor, setPopoverAnchor] = useState<{ top: number; left: number } | null>(null);
-  
   const [width, setWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('magnum_sidebar_width'));
     return Number.isFinite(saved) && saved >= 200 && saved <= 520 ? saved : 264;
@@ -65,7 +68,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
   const addBtnRef = useRef<HTMLButtonElement>(null);
 
-  
   const [collapsedRepos, setCollapsedRepos] = useState<Record<string, boolean>>(() => {
     try {
       const saved = localStorage.getItem('magnum_collapsed_repos');
@@ -82,7 +84,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     });
   };
 
-  
   const groups = useMemo(() => {
     const map = new Map<string, SessionMeta[]>();
     for (const s of sessions) {
@@ -111,12 +112,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       borderRight: '1px solid var(--border-subtle)',
       display: 'flex', flexDirection: 'column', justifyContent: 'space-between'
     } as React.CSSProperties}>
-      <div className="drawer-resize" onMouseDown={startResize} title="Drag to resize" style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 4, cursor: 'col-resize', zIndex: 10 }} />
+      <div className="drawer-resize" onMouseDown={startResize} title={t.dragToResize} style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 4, cursor: 'col-resize', zIndex: 10 }} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, overflowY: 'auto' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 8px 4px' }}>
           <div style={{ display: 'flex', gap: 2 }}>
-            <button className="hover-bright" onClick={onToggleSidebar} style={{ ...iconBtn, color: 'var(--accent-green)' }} title="Toggle sidebar (Ctrl+B)"><PanelLeftClose size={15} /></button>
-            <button className="hover-bright" style={iconBtn} title="Search chats"><Search size={14} /></button>
+            <button className="hover-bright" onClick={onToggleSidebar} style={{ ...iconBtn, color: 'var(--accent-green)' }} title={`${t.toggleSidebarTip} (Ctrl+B)`}><PanelLeftClose size={15} /></button>
+            <button className="hover-bright" style={iconBtn} title={t.searchChatsTip}><Search size={14} /></button>
           </div>
           <div style={{ display: 'flex', gap: 2 }}>
             <button style={{ ...iconBtn, opacity: 0.45, cursor: 'default' }}><ArrowLeft size={14} /></button>
@@ -124,29 +125,29 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </div>
         </div>
 
-        <div style={{ padding: '0 8px', display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <button onClick={onNewChat} title={`New Chat with ${selectedProvider}`} className="hover-bright" style={{ ...navBtn, color: 'var(--text-main)', fontWeight: 600 }}>
-            <Plus size={14} color="var(--accent-green)" /> New Chat
+        <div style={{ padding: '0 8px', display: 'flex', flexDirection: 'column', gap: 2 }} dir={textDir}>
+          <button onClick={onNewChat} title={t.newChatWith(selectedProvider)} className="hover-bright" style={{ ...navBtn, color: 'var(--text-main)', fontWeight: 600 }}>
+            <Plus size={14} color="var(--accent-green)" /> {t.newChat}
           </button>
         </div>
 
-        <div style={{ padding: '12px 8px 0' }}>
+        <div style={{ padding: '12px 8px 0' }} dir={textDir}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 8px 4px' }}>
-            <span style={{ fontSize: 11, color: 'var(--text-dim)', fontWeight: 700, letterSpacing: 0.4 }}>Repositories</span>
+            <span style={{ fontSize: 11, color: 'var(--text-dim)', fontWeight: 700, letterSpacing: isFa ? 0 : 0.4 }}>{t.repositories}</span>
             <div style={{ display: 'flex', gap: 2 }}>
-              <button className="hover-bright" onClick={onOpenFilters} style={iconBtn} title="Filters"><Sliders size={12} /></button>
-              {!isAndroid && <button ref={addBtnRef} className="hover-bright" onClick={openPopover} style={iconBtn} title="Add repository folder">
+              <button className="hover-bright" onClick={onOpenFilters} style={iconBtn} title={t.filtersTip}><Sliders size={12} /></button>
+              {!isAndroid && <button ref={addBtnRef} className="hover-bright" onClick={openPopover} style={iconBtn} title={t.addRepoTip}>
                 <FolderPlus size={13} />
               </button>}
             </div>
           </div>
 
           {sessions.length === 0 ? (
-            <div style={{ fontSize: 11, color: 'var(--text-dim)', padding: '4px 8px' }}>No chats recorded</div>
+            <div style={{ fontSize: 11, color: 'var(--text-dim)', padding: '4px 8px' }}>{t.noChatsRecorded}</div>
           ) : (
             groups.map(g => {
               const folderKey = g.key || '__none__';
-              const name = g.key ? g.key.split(/[\\/]/).filter(Boolean).pop() || g.key : 'No Repo';
+              const name = g.key ? g.key.split(/[\\/]/).filter(Boolean).pop() || g.key : t.noRepo;
               const isActive = g.key === activeWorkspace;
               const isCollapsed = Boolean(collapsedRepos[folderKey]);
               return (
@@ -160,11 +161,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       color: isActive ? 'var(--text-main)' : 'var(--text-muted)', fontWeight: 600,
                       userSelect: 'none', transition: 'background 0.15s ease'
                     }}
-                    title={g.key || 'Chats without repository'}
+                    title={g.key || t.chatsWithoutRepo}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, overflow: 'hidden' }}>
                       <span style={{ color: 'var(--text-dim)', display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-                        {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                        {isCollapsed ? <ChevronRight size={12} style={{ transform: isFa ? 'rotate(180deg)' : 'none' }} /> : <ChevronDown size={12} />}
                       </span>
                       {g.key ? (
                         isCollapsed
@@ -173,14 +174,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       ) : (
                         <Home size={13} color="var(--text-dim)" style={{ flexShrink: 0 }} />
                       )}
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
+                      <span dir="auto" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
                     </div>
-                    <span style={{ fontSize: 10, color: 'var(--text-dim)', background: 'rgba(255,255,255,0.05)', padding: '1px 5px', borderRadius: 10, flexShrink: 0, marginLeft: 4 }}>
+                    <span style={{ fontSize: 10, color: 'var(--text-dim)', background: 'rgba(255,255,255,0.05)', padding: '1px 5px', borderRadius: 10, flexShrink: 0, marginInlineStart: 4 }}>
                       {g.items.length}
                     </span>
                   </div>
                   {!isCollapsed && (
-                  <div style={{ paddingLeft: 14, marginTop: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                  <div style={{ paddingInlineStart: 14, marginTop: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
                     {g.items.map(s => (
                       <div
                         key={s.id}
@@ -194,13 +195,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         }}
                       >
                         <span style={{ width: 4, height: 4, borderRadius: '50%', background: 'currentColor', opacity: 0.6, flexShrink: 0 }} />
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{stripSkillPrefix(s.title)}</span>
+                        <span dir="auto" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{stripSkillPrefix(s.title)}</span>
                         <button
                           className="session-del"
                           onClick={(e) => { e.stopPropagation(); onDeleteSession(s.id); }}
                           style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', cursor: 'pointer', fontSize: 10, padding: '0 2px', display: 'flex' }}
                         >✕</button>
-                        <span style={{ fontSize: 10.5, color: 'var(--text-dim)', flexShrink: 0 }}>{formatRelativeTime(s.updatedAt)}</span>
+                        <span style={{ fontSize: 10.5, color: 'var(--text-dim)', flexShrink: 0 }}>{formatRelativeTime(s.updatedAt, lang)}</span>
                       </div>
                     ))}
                   </div>
@@ -221,7 +222,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 .then(m => m.openUrl('https://nethersgames.com'))
                 .catch(() => window.open('https://nethersgames.com', '_blank'));
             }}
-            title="Nethers Games — سازنده مگنوم"
+            title={t.nethersTitle}
             style={{
               display: 'flex', alignItems: 'center', gap: 8,
               cursor: 'pointer', padding: '2px 4px', borderRadius: 8
@@ -253,6 +254,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         onScratch={onStartScratch}
         onOpenFolder={onOpenFolder}
         onBrowseInApp={onBrowseInApp}
+        lang={lang}
       />}
 
 

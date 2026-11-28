@@ -1,11 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { ChatMessage, EditDetail, FileNode, SessionMeta } from '../types';
+import type { ChatMessage, EditDetail, FileNode, SessionSnapshot } from '../types';
 import { androidAgent, agentPrompt, editDetail, errorMessage, parseDecision, proposedEdits } from './androidAgent.ts';
 import type { AndroidTool, Decision, Edit } from './androidAgent.ts';
 
 export type ChatTransport = Pick<WebSocket, 'readyState' | 'send' | 'close' | 'onopen' | 'onmessage' | 'onclose'>;
 
-type Session = SessionMeta & { messages: ChatMessage[]; path?: string; systemPromptSent?: boolean; editDetails?: EditDetail[] };
+type Session = SessionSnapshot & { path?: string; systemPromptSent?: boolean; editDetails?: EditDetail[] };
 type BrowserState = { state: string; path?: string; detail?: string; busy?: boolean; text?: string; code?: string; rawText?: string; presented?: boolean };
 type Action = {
   action: string;

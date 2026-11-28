@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { RightPanelTab } from './types';
-import { Language } from './i18n/translations';
+import { ModelProvider, RightPanelTab } from './types';
+import { ChatGptMemoryModalHost, maybeShowChatGptMemoryNotice } from './components/modals/ChatGptMemoryModal';
+import { Language, translations } from './i18n/translations';
 import { useMagNumSocket } from './hooks/useMagNumSocket';
 import { AndroidWorkspace } from './components/layout/AndroidWorkspace';
 import { TopMenuBar } from './components/layout/TopMenuBar';
@@ -19,6 +20,7 @@ import { UpdateGate } from './components/update/UpdateGate';
 import { ImageViewerHost } from './components/shared/ImageViewer';
 import { FolderPickerModal } from './components/shared/FolderPickerModal';
 import { isAndroid } from './utils/platform';
+import { getProviderDisplayName } from './utils/providerLimits';
 
 import './App.css';
 
@@ -101,8 +103,9 @@ export default function App() {
   }, [requireCommandApproval]);
 
   const [language, setLanguage] = useState<Language>(() => {
-    return (localStorage.getItem('magnum_lang') as Language) || 'en';
+    return localStorage.getItem('magnum_lang') === 'fa' ? 'fa' : 'en';
   });
+  const t = translations[language];
 
 const [theme, setTheme] = useState<'dark' | 'light'>(() => {
   return localStorage.getItem('magnum_theme') === 'light' ? 'light' : 'dark';
@@ -157,6 +160,8 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     revertedEditIds,
     animateId,
     networkRetry,
+    captchaRequired,
+    cooldownMinutes,
     geminiThinking,
     setGeminiThinking,
     chatgptThink,
@@ -171,7 +176,16 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     folderPickerNotice,
     setFolderPickerNotice,
     browseDir
-  } = useMagNumSocket((tab) => { if (tab) openRightTab(tab); });
+  } = useMagNumSocket((tab) => { if (tab) openRightTab(tab); }, language);
+
+  useEffect(() => {
+    if (!isAndroid && selectedProvider === 'chatgpt') maybeShowChatGptMemoryNotice();
+  }, [selectedProvider]);
+
+  const handleDefaultProviderChange = useCallback((p: ModelProvider) => {
+    setDefaultProvider(p);
+    if (p === 'chatgpt') maybeShowChatGptMemoryNotice();
+  }, [setDefaultProvider]);
 
   const cycleGeminiThinking = useCallback(() => {
     const order: ('low' | 'medium' | 'high')[] = ['low', 'medium', 'high'];
@@ -200,7 +214,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
 
 
 
-  const repoName = isAndroid ? androidFolderName || 'No Repo' : activeWorkspace ? activeWorkspace.split(/[\\/]/).filter(Boolean).pop() || activeWorkspace : 'No Repo';
+  const repoName = isAndroid ? androidFolderName || t.noRepo : activeWorkspace ? activeWorkspace.split(/[\\/]/).filter(Boolean).pop() || activeWorkspace : t.noRepo;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -212,6 +226,10 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     } catch {}
   }, [theme]);
 
+  useEffect(() => {
+    document.documentElement.lang = language;
+    if (!isAndroid && engineConnected) sendAction('set_language', { lang: language });
+  }, [language, engineConnected, sendAction]);
 
   const handleLanguageChange = (newLang: Language) => {
     setLanguage(newLang);
@@ -262,12 +280,13 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
   onToggleTab={(t) => { if (rightPanelTab === t) setRightPanelTab(null); else openRightTab(t); }}
   onOpenFilters={() => setIsSettingsOpen(true)}
   onDiagnose={() => sendAction('diagnose')}
+  lang={language}
 />
 
       {isSettingsOpen ? (
         <SettingsView
           defaultProvider={defaultProvider}
-          onDefaultProviderChange={setDefaultProvider}
+          onDefaultProviderChange={handleDefaultProviderChange}
           geminiThinking={geminiThinking}
           onGeminiThinkingChange={setGeminiThinking}
           chatgptThink={chatgptThink}
@@ -288,14 +307,13 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
          />
       ) : (
         <div style={{ display: 'flex', flex: 1, overflow: 'hidden', minHeight: 0, position: 'relative' }}>
-          {drawerOpen && <button className="drawer-backdrop" aria-label="Close drawer" onClick={closeDrawer} />}
+          {drawerOpen && <button className="drawer-backdrop" aria-label={t.closeDrawer} onClick={closeDrawer} />}
           {isSidebarOpen && (
             <LeftSidebar
               activeWorkspace={activeWorkspace}
               selectedProvider={selectedProvider}
               sessions={sessions}
               currentSessionId={currentSessionId}
-
               recentWorkspaces={recentWorkspaces}
               onNewChat={() => {
                 newChat();
@@ -313,27 +331,29 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
               onDeleteSession={(id) => sendAction('delete_session', { sessionId: id })}
               onDiagnose={() => setIsSettingsOpen(true)}
               onToggleSidebar={toggleSidebar}
+              lang={language}
             />
           )}
 
           <main inert={drawerOpen || undefined} style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--bg-secondary)', overflow: 'hidden', position: 'relative' }}>
-            {!compactLayout && !isSidebarOpen && <button onClick={newChat} disabled={isRunning}>New Chat</button>}
+            {!compactLayout && !isSidebarOpen && <button onClick={newChat} disabled={isRunning}>{t.newChat}</button>}
             {isAndroid && (
-              <section className="mobile-provider-status" aria-label="Provider connection">
-                <p role="status">{accessDetail || ({
-                  ready: 'DeepSeek connected',
-                  checking: 'Checking DeepSeek connection…',
-                  sign_in: 'Sign in with your DeepSeek email to chat.',
-                  missing: 'DeepSeek could not open this conversation. Your local history is available below.'
+              <section className="mobile-provider-status" dir={language === 'fa' ? 'rtl' : 'ltr'} aria-label={t.providerConnection}>
+                <p role="status" dir="auto">{accessDetail || ({
+                  ready: t.deepSeekConnected,
+                  checking: t.deepSeekConnecting,
+                  sign_in: t.deepSeekSignIn,
+                  missing: t.deepSeekMissing
                 } as Record<string, string>)[accessStatus]}</p>
-                {accessStatus === 'missing' && <button className="prompt-chip" onClick={newChat}>New chat</button>}
-                {accessStatus === 'temporary' && <button className="prompt-chip" onClick={reconnect}>Retry</button>}
+                {accessStatus === 'missing' && <button className="prompt-chip" onClick={newChat}>{t.newChat}</button>}
+                {accessStatus === 'temporary' && <button className="prompt-chip" onClick={reconnect}>{t.retryConnection}</button>}
                 <button className="prompt-chip" disabled={isRunning} onClick={() => sendAction('show_provider_browser')}>
-                  {accessStatus === 'sign_in' ? 'Sign in to DeepSeek' : 'Open DeepSeek'}
+                  {accessStatus === 'sign_in' ? t.signInToDeepSeek : t.openDeepSeek}
                 </button>
               </section>
             )}
             {isAndroid && <AndroidWorkspace
+              lang={language}
               folder={androidFolderName}
               runFolder={androidRunWorkspace.name}
               differentRunFolder={Boolean(androidRunWorkspace.path && androidRunWorkspace.path !== activeWorkspace)}
@@ -343,14 +363,16 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
               onViewFiles={() => openRightTab('files')}
               onTerminal={() => openRightTab('terminal')}
             />}
-            {!isAndroid && sendBlocked && <section role="status" style={{ padding: '10px 16px', background: 'var(--bg-card)' }}>
+            {!isAndroid && accessStatus !== 'ready' && <section dir={language === 'fa' ? 'rtl' : 'ltr'} role="status" style={{ padding: '10px 16px', background: 'var(--bg-card)' }}>
               <span>{accessMessage}</span>
               {accessStatus !== 'checking' && <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-                <button onClick={newChat}>Start a New Chat</button>
-                <button onClick={() => sendAction('switch_provider_account', { provider: selectedProvider })}>{accessStatus === 'sign_in' ? 'Sign In' : 'Switch Account'}</button>
-                <button onClick={reconnect}>{accessStatus === 'disconnected' ? 'Reconnect' : 'Check Again'}</button>
+                <button onClick={newChat}>{t.startNewChat}</button>
+                <button onClick={() => sendAction('switch_provider_account', { provider: selectedProvider })}>{accessStatus === 'sign_in' ? t.signInAction : t.switchAccount}</button>
+                <button onClick={reconnect}>{accessStatus === 'disconnected' ? t.reconnect : t.checkAgain}</button>
               </div>}
             </section>}
+            {captchaRequired !== null && <p role="status" dir="auto" className="provider-warning">{captchaRequired || t.captchaRequiredWarn}</p>}
+            {cooldownMinutes > 0 && <p role="status" dir="auto" className="provider-warning">{t.providerCooldown(getProviderDisplayName(selectedProvider), cooldownMinutes)}</p>}
             {!currentSessionId && messages.length === 0 && !isRunning && !streamingState ? (
               <EmptyState
                 key={selectedProvider + composerSequence}
@@ -382,24 +404,22 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
                 onShowProvider={(p) => sendAction('show_provider_browser', { provider: p })}
                 onHideProvider={(p) => sendAction('hide_provider_browser', { provider: p })}
                 onDisconnectProvider={async (p) => {
+                  const modelName = p === 'gemini' ? 'Gemini' : p === 'chatgpt' ? 'ChatGPT' : 'DeepSeek';
                   const ok = await confirmDialog({
-                    title: p === 'gemini' ? 'Disconnect Gemini' : p === 'chatgpt' ? 'Disconnect ChatGPT' : 'Disconnect DeepSeek',
-                    message: p === 'gemini'
-                      ? 'Disconnect Gemini? The saved Google profile is kept for fast reconnect.'
-                      : p === 'chatgpt'
-                        ? 'Disconnect ChatGPT? The saved OpenAI profile is kept for fast reconnect.'
-                        : 'Disconnect from DeepSeek? Your saved login profile will be kept, so the app reconnects automatically next time.',
-                    confirmLabel: 'Disconnect',
-                    cancelLabel: 'Cancel',
+                    title: t.disconnectModelTitle(modelName),
+                    message: t.disconnectModelMsg(modelName),
+                    confirmLabel: t.confirmDisconnect,
+                    cancelLabel: t.cancel,
                     danger: true
                   });
                   if (ok) sendAction(p === 'gemini' ? 'logout_gemini' : p === 'chatgpt' ? 'logout_chatgpt' : 'logout');
                 }}
                 providerLocked={isRunning}
+                lang={language}
               />
             ) : (
               <MessageList
-                  sessionTitle={stripSkillPrefix(messages[0]?.text || '').slice(0, 30) || 'Project overview insights'}
+                  sessionTitle={stripSkillPrefix(messages[0]?.text || '').slice(0, 30) || t.defaultSessionTitle}
                   repoName={repoName}
                   messages={messages}
                   streamingState={streamingState}
@@ -436,6 +456,7 @@ isRunning={isRunning}
                           onSelectProvider={setSelectedProvider}
                           onShowBrowser={p => sendAction('show_provider_browser', { provider: p })}
                           locked={isRunning}
+                          lang={language}
                         /> : undefined}
                         geminiThinking={geminiThinking}
                         onCycleThinking={cycleGeminiThinking}
@@ -447,6 +468,7 @@ isRunning={isRunning}
                         onOpenFolder={handleOpenFolder}
                         onShowBrowser={() => sendAction('show_provider_browser', { provider: selectedProvider })}
                         onHideBrowser={() => sendAction('hide_provider_browser', { provider: selectedProvider })}
+                        lang={language}
                       />
                     }
                  />
@@ -508,15 +530,18 @@ isRunning={isRunning}
           localStorage.setItem('magnum_ignored_list', JSON.stringify(list));
           sendAction('update_ignored_list', { ignored: list, path: activeWorkspace });
         }}
+        lang={language}
       />
-      <AppDialogHost />
-      <ImageViewerHost />
+      <AppDialogHost lang={language} />
+      {!isAndroid && <ChatGptMemoryModalHost lang={language} />}
+      <ImageViewerHost lang={language} />
       {!isAndroid && <FolderPickerModal
         open={folderPickerOpen}
         notice={folderPickerNotice}
         onClose={() => setFolderPickerOpen(false)}
         onPick={(p) => { setFolderPickerOpen(false); openWorkspace(p); }}
         browseDir={browseDir}
+        lang={language}
       />}
     </div>
     </UpdateGate>

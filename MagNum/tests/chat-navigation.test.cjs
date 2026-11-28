@@ -12,6 +12,7 @@ const WebSocket = require(path.join(backend, 'node_modules/ws'));
 const { launchStealthContext, releaseProviderContext } = require(path.join(backend, 'stealth'));
 const { conversationPath } = require(path.join(backend, 'conversation-access'));
 const GeminiDriver = require(path.join(backend, 'gemini-driver'));
+const DeepSeekDriver = require(path.join(backend, 'browser-driver'));
 const linux = process.platform === 'linux' && !!process.env.DISPLAY;
 const options = { executablePath: '/usr/bin/chromium', headless: true };
 const launchOptions = { ...options, args: ['--remote-debugging-port=0'] };
@@ -205,6 +206,49 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
     assert.match(await ui.getByTitle('AI model & connection').textContent(), /DeepSeek/);
   });
 
+});
+
+test('DeepSeek waits for verification on the first submit before confirming the send', { skip: !linux }, async t => {
+  const browser = await chromium.launch(options);
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('https://chat.deepseek.com/', route => route.fulfill({
+    contentType: 'text/html',
+    body: `
+      <textarea id="chat-input"></textarea>
+      <button class="ds-button--primary ds-button--circle">Send</button>
+      <div id="cf-overlay" hidden><button>Verify fixture</button></div>
+      <script>
+        const input = document.querySelector('textarea');
+        const overlay = document.querySelector('#cf-overlay');
+        let verified = false;
+        overlay.querySelector('button').onclick = () => {
+          verified = true;
+          overlay.hidden = true;
+        };
+        document.querySelector('button').onclick = () => {
+          if (!verified) { overlay.hidden = false; return; }
+          document.body.dataset.sent = input.value;
+          input.value = '';
+        };
+      </script>`
+  }));
+  await page.goto('https://chat.deepseek.com/');
+  const driver = new DeepSeekDriver(page);
+  const verificationEvents = [];
+  const sending = driver.sendMessage('first line\nsecond line', {
+    onCaptcha: ({ active }) => verificationEvents.push(active)
+  });
+  // Always observe the send promise, including when an assertion fails first.
+  sending.catch(() => {});
+  await page.getByRole('button', { name: 'Verify fixture' }).waitFor({ timeout: 10000 });
+  for (let i = 0; i < 100 && verificationEvents.length === 0; i++) await delay(20);
+  assert.deepEqual(verificationEvents, [true]);
+  assert.equal(await page.locator('body').getAttribute('data-sent'), null);
+  await page.getByRole('button', { name: 'Verify fixture' }).click();
+  await sending;
+  assert.deepEqual(verificationEvents, [true, false]);
+  assert.equal(await page.locator('body').getAttribute('data-sent'), 'first line\nsecond line');
 });
 
 test('ordinary Chrome or Chromium stays open during stale-endpoint fallback and locked-profile recovery', { skip: !linux }, async t => {

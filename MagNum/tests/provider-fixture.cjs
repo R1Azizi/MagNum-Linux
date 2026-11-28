@@ -1,5 +1,7 @@
 // Only the provider is simulated. The server, agent, tools and sockets are real.
 const backend = '../src-tauri/resources/backend/';
+const { existsSync } = require('node:fs');
+const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 let url = 'https://chat.deepseek.com/';
 const conversation = 'https://chat.deepseek.com/a/chat/s/fixture';
@@ -12,8 +14,13 @@ const page = {
   },
   waitForFunction: async () => ({ jsonValue: async () => 'ready' }),
   title: async () => 'Test provider',
+  bringToFront: async () => {},
   on() {},
-  evaluate: async fn => String(fn).includes('hasToken') ? { hasToken: true, hasChatInput: true } : false
+  evaluate: async fn => {
+    const source = String(fn);
+    if (source.includes('hasToken')) return { hasToken: true, hasChatInput: true };
+    return source.includes('const cfOverlay') && existsSync(path.join(process.env.MAGNUM_DATA_DIR, 'verification'));
+  }
 };
 function replace(name, exports) {
   const id = require.resolve(backend + name);

@@ -46,6 +46,36 @@ export interface SessionMeta {
   provider?: ModelProvider;
 }
 
+export interface SessionSnapshot extends SessionMeta {
+  messages: ChatMessage[];
+  hasMore?: boolean;
+  totalMessageCount?: number;
+}
+
+export interface RunDescriptor {
+  runId: string;
+  provider: ModelProvider;
+  accountKey: string;
+  sessionId: string | null;
+}
+
+export interface InspectionCapabilities {
+  runActivity: boolean;
+  gitChanges: boolean;
+}
+
+export interface ExecutionState {
+  event: 'execution_state';
+  run: RunDescriptor | null;
+  session: SessionSnapshot | null;
+  pendingPatches: EditSummary[];
+  pendingCommand: string | null;
+  commandId: string | null;
+  cwd: string | null;
+  captcha: { active: true; message: string } | null;
+  capabilities: InspectionCapabilities;
+}
+
 export interface PatchProposal {
   file: string;
   search?: string;
