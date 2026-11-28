@@ -558,6 +558,7 @@ pub fn request(input: &[u8]) -> serde_json::Value {
     serde_json::to_value(response).expect("filesystem response is serializable")
 }
 
+pub mod text_window;
 pub mod workspace;
 
 // ---------------- tests ----------------

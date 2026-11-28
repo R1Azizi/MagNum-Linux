@@ -1,12 +1,20 @@
-use magnum_fs::workspace::{FileNode, Workspace, search_files};
+use magnum_fs::text_window::bounded_path;
+pub use magnum_fs::text_window::{
+    TextWindow, WindowRequest, WindowStop, WINDOW_MAX_BYTES, WINDOW_MAX_LINES, WINDOW_SCAN_BYTES,
+};
+use magnum_fs::workspace::{search_files, FileNode, Workspace};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::fmt::Write;
 
 use crate::Action;
 
 pub trait WorkspaceAccess: Send + Sync {
+    /// Whole-file reads for edit preconditions and Lua. These retain the 256 KiB limit.
     fn read(&self, path: &str) -> Result<String, String>;
-    fn list(&self, path: &str, depth: usize, limit: usize) -> Result<(Vec<FileNode>, bool), String>;
+    fn read_window(&self, path: &str, request: WindowRequest) -> Result<TextWindow, String>;
+    fn list(&self, path: &str, depth: usize, limit: usize)
+        -> Result<(Vec<FileNode>, bool), String>;
     fn create(&self, path: &str, content: &str) -> Result<Value, String>;
     fn patch(&self, patches: &[Value]) -> Result<Value, String>;
 
@@ -21,7 +29,16 @@ impl WorkspaceAccess for Workspace {
         Workspace::read(self, path)
     }
 
-    fn list(&self, path: &str, depth: usize, limit: usize) -> Result<(Vec<FileNode>, bool), String> {
+    fn read_window(&self, path: &str, request: WindowRequest) -> Result<TextWindow, String> {
+        Workspace::read_window(self, path, request)
+    }
+
+    fn list(
+        &self,
+        path: &str,
+        depth: usize,
+        limit: usize,
+    ) -> Result<(Vec<FileNode>, bool), String> {
         Workspace::list(self, path, depth, limit)
     }
 
@@ -46,9 +63,9 @@ pub struct Tool {
 
 pub const FILE_TOOLS: &[Tool] = &[
     Tool { action: "list_dir", description: "List entries and their workspace-relative paths. Depth is optional (1–5).", args: r#"{"path":".","depth":2}"# },
-    Tool { action: "search_code", description: "Search UTF-8 source for a literal string. Path is optional.", args: r#"{"query":"function add","path":"."}"# },
-    Tool { action: "read_files", description: "Read up to five UTF-8 files with line numbers. Use read_file for the next range if truncated.", args: r#"{"files":["src/math.lua"]}"# },
-    Tool { action: "read_file", description: "Read an inclusive, 1-based line range. Both line fields are optional.", args: r#"{"file":"src/math.lua","start_line":1,"end_line":100}"# },
+    Tool { action: "search_code", description: "Search UTF-8 source for a literal string. Path is optional. Inspect truncated and coverage for incomplete Android results.", args: r#"{"query":"function add","path":"."}"# },
+    Tool { action: "read_files", description: "Read up to five UTF-8 files. Each entry is a path or a read_file argument object.", args: r#"{"files":["src/math.lua"]}"# },
+    Tool { action: "read_file", description: "Read an inclusive, 1-based line range. For outputLimit, pass nextLine and nextColumn as start_line and start_column with the same end_line. A range stop allows requesting later lines. A scanLimit stop marks the readable prefix limit.", args: r#"{"file":"src/math.lua","start_line":1,"end_line":100}"# },
     Tool { action: "create_file", description: "Create a new text file and any missing parents.", args: r#"{"file":"tests/test.lua","content":"assert(1 + 1 == 2)"}"# },
     Tool { action: "patch_file", description: "Replace exact existing text. Use an unnumbered, unique search snippet from a read. Use an empty replace string to remove text.", args: r#"{"patches":[{"file":"src/math.lua","search":"a - b","replace":"a + b"}]}"# },
 ];
@@ -59,38 +76,76 @@ fn required<'a>(params: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("{key} must be a string."))
 }
 
+fn number(params: &Value, key: &str, default: u32) -> Result<u32, String> {
+    match params.get(key) {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| {
+                format!("{key} must be a nonnegative integer within the read window limit.")
+            }),
+    }
+}
+
+fn window_request(params: &Value, budget: u32) -> Result<WindowRequest, String> {
+    let from = number(params, "start_line", 1)?;
+    let to = number(params, "end_line", 500_u32.max(from))?;
+    let column = number(params, "start_column", 0)?;
+    WindowRequest::new(from, to, column, budget)
+}
+
+fn bounded_error(mut error: String) -> String {
+    if error.len() > 512 {
+        let mut end = 512;
+        while !error.is_char_boundary(end) {
+            end -= 1;
+        }
+        error.truncate(end);
+    }
+    error
+}
+
 fn read(
     workspace: &dyn WorkspaceAccess,
     file: &str,
-    from: usize,
-    to: usize,
-    budget: usize,
+    request: WindowRequest,
 ) -> Result<Value, String> {
-    if from == 0 || to < from {
-        return Err("Use valid 1-based line numbers.".into());
-    }
-    let text = workspace.read(file)?;
-    let mut lines = Vec::new();
-    let mut remaining = budget;
-    let mut next = None;
-    for (index, line) in text.lines().enumerate().skip(from - 1) {
-        let number = index + 1;
-        if number > to || number - from >= 500 || remaining == 0 {
-            next = Some(number);
-            break;
+    bounded_path(file)?;
+    let window = workspace
+        .read_window(file, request)
+        .map_err(bounded_error)?;
+    let mut content = String::new();
+    for (index, line) in window.text.split_terminator('\n').enumerate() {
+        if index != 0 {
+            content.push('\n');
         }
-        // Return the start of exceptionally long lines and mark the result as partial.
-        let shown = line.chars().take(remaining).collect::<String>();
-        let used = shown.chars().count();
-        lines.push(format!("{number}: {shown}"));
-        remaining -= used;
-        if shown.len() < line.len() {
-            return Ok(
-                json!({ "file": file, "content": lines.join("\n"), "truncatedLine": number, "nextLine": number + 1 }),
-            );
-        }
+        write!(content, "{}: {line}", request.start_line() as usize + index)
+            .expect("writing into a String");
     }
-    Ok(json!({ "file": file, "content": lines.join("\n"), "nextLine": next }))
+    let mut result = json!({
+        "file": file,
+        "content": content,
+        "stop": window.stop,
+        "nextLine": window.next_line,
+        "nextColumn": window.next_column,
+        "scannedBytes": window.scanned_bytes,
+    });
+    if window.next_column.is_some_and(|column| column != 0) {
+        result["truncatedLine"] = json!(window.next_line);
+    }
+    Ok(result)
+}
+
+fn batch_read(workspace: &dyn WorkspaceAccess, entry: &Value) -> Value {
+    let file = entry.as_str().or_else(|| entry["file"].as_str());
+    let result = (|| {
+        let file = file.ok_or("Each entry must be a path or a read_file argument object.")?;
+        read(workspace, file, window_request(entry, 2_000)?)
+    })();
+    result.unwrap_or_else(
+        |error| json!({ "file": file.filter(|file| bounded_path(file).is_ok()), "error": error }),
+    )
 }
 
 pub fn dispatch(workspace: &dyn WorkspaceAccess, action: Action) -> Result<Value, String> {
@@ -112,25 +167,17 @@ pub fn dispatch(workspace: &dyn WorkspaceAccess, action: Action) -> Result<Value
         "read_file" => read(
             workspace,
             required(p, "file")?,
-            p["start_line"].as_u64().unwrap_or(1).min(1_000_000) as usize,
-            p["end_line"].as_u64().unwrap_or(500).min(1_000_000) as usize,
-            10_000,
+            window_request(p, WINDOW_MAX_BYTES)?,
         ),
         "read_files" => {
             let files = p["files"]
                 .as_array()
                 .filter(|files| (1..=5).contains(&files.len()))
-                .ok_or("files must contain one to five workspace-relative paths.")?;
-            let results = files
+                .ok_or("files must contain one to five paths or read_file argument objects.")?;
+            let results: Vec<_> = files
                 .iter()
-                .map(|file| {
-                    let result = file
-                        .as_str()
-                        .ok_or_else(|| "Each file must be a string.".into())
-                        .and_then(|file| read(workspace, file, 1, 500, 2000));
-                    result.unwrap_or_else(|error| json!({ "file": file, "error": error }))
-                })
-                .collect::<Vec<_>>();
+                .map(|file| batch_read(workspace, file))
+                .collect();
             Ok(json!({ "files": results }))
         }
         "create_file" => {
@@ -174,6 +221,194 @@ mod tests {
         os::unix::fs::symlink,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    struct Fixture(std::path::PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "magnum-windows-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn write(&self, name: &str, content: impl AsRef<[u8]>) {
+            fs::write(self.0.join(name), content).unwrap();
+        }
+
+        fn run(&self, action: &str, params: Value) -> Result<Value, String> {
+            dispatch(
+                &Workspace::open(&self.0).unwrap(),
+                Action {
+                    action: action.into(),
+                    params,
+                },
+            )
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn windows_cross_whole_file_limit_without_widening_edits() {
+        let fixture = Fixture::new();
+        let workspace = Workspace::open(&fixture.0).unwrap();
+        for size in [256 * 1024 - 1, 256 * 1024, 256 * 1024 + 1] {
+            fixture.write("boundary", format!("head\n{}", "x".repeat(size - 5)));
+            let response = fixture
+                .run("read_file", json!({"file": "boundary", "end_line": 1}))
+                .unwrap();
+            assert_eq!(response["content"], "1: head");
+            assert_eq!(response["stop"], "range");
+            assert_eq!(response["nextLine"], 2);
+            assert_eq!(workspace.read("boundary").is_ok(), size <= 256 * 1024);
+        }
+        assert!(fixture
+            .run(
+                "patch_file",
+                json!({
+                    "patches": [{"file": "boundary", "search": "head", "replace": "changed"}]
+                })
+            )
+            .is_err());
+        assert_eq!(
+            fs::metadata(fixture.0.join("boundary")).unwrap().len(),
+            256 * 1024 + 1
+        );
+
+        let middle = format!("{}\r\n", "x".repeat(1022)).repeat(3500);
+        fixture.write("large", format!("first\r\n{middle}late𐐷\r\nlast"));
+        let head = fixture
+            .run("read_file", json!({"file":"large", "end_line": 1}))
+            .unwrap();
+        assert_eq!(head["content"], "1: first");
+        assert!(head["scannedBytes"].as_u64().unwrap() <= 8192);
+        let batch = fixture
+            .run(
+                "read_files",
+                json!({"files": [
+                    {"file":"large", "start_line":3502, "end_line":3503},
+                    "missing",
+                    "large"
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(batch["files"][0]["content"], "3502: late𐐷\n3503: last");
+        assert_eq!(batch["files"][0]["stop"], "eof");
+        assert!(batch["files"][1]["error"].is_string());
+        assert_eq!(batch["files"][2]["stop"], "outputLimit");
+    }
+
+    #[test]
+    fn long_line_continuation_preserves_every_byte_and_bounds_json() {
+        let fixture = Fixture::new();
+        let line = "𐐷\u{1}/\\\"é".repeat(32_000);
+        fixture.write("long", format!("{line}\r\nlast"));
+        let mut column = 0;
+        let mut rebuilt = String::new();
+        let mut max_json = 0;
+        loop {
+            let result = fixture
+                .run(
+                    "read_file",
+                    json!({
+                        "file":"long", "start_line":1, "end_line":1, "start_column":column
+                    }),
+                )
+                .unwrap();
+            let piece = result["content"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("1: ")
+                .unwrap();
+            rebuilt.push_str(piece);
+            let bytes = serde_json::to_vec(&result).unwrap().len();
+            max_json = max_json.max(bytes);
+            assert!(bytes <= 10_200);
+            if result["stop"] == "range" {
+                assert_eq!(result["nextLine"], 2);
+                assert_eq!(result["nextColumn"], 0);
+                break;
+            }
+            assert_eq!(result["stop"], "outputLimit");
+            assert_eq!(result["truncatedLine"], 1);
+            assert_eq!(result["nextLine"], 1);
+            let next = result["nextColumn"].as_u64().unwrap();
+            assert!(next > column);
+            assert_eq!(next as usize, rebuilt.len());
+            column = next;
+        }
+        assert_eq!(rebuilt, line);
+        let batch = fixture
+            .run(
+                "read_files",
+                json!({"files": ["long", "long", "long", "long", "long"]}),
+            )
+            .unwrap();
+        let batch_size = serde_json::to_vec(&batch).unwrap().len();
+        assert!(batch_size <= 11_000);
+        println!("largest sampled single agent JSON: {max_json} bytes, batch: {batch_size} bytes");
+    }
+
+    #[test]
+    fn reports_eof_scan_limit_and_invalid_coordinates() {
+        let fixture = Fixture::new();
+        fixture.write("small", "𐐷\n\nfour\n");
+        fixture.write("empty", "");
+        for (file, line) in [("small", 4), ("empty", 1)] {
+            let result = fixture
+                .run("read_file", json!({"file":file, "start_line":line}))
+                .unwrap();
+            assert_eq!(result["content"], "");
+            assert_eq!(result["stop"], "eof");
+            assert_eq!(result["nextLine"], Value::Null);
+        }
+        for invalid in [
+            json!({"file":"small", "start_line":0}),
+            json!({"file":"small", "start_line":-1}),
+            json!({"file":"small", "end_line":null}),
+            json!({"file":"small", "end_line":1.5}),
+            json!({"file":"small", "start_line":9_000_000}),
+            json!({"file":"small", "start_line":3, "end_line":1}),
+            json!({"file":"small", "start_column":2}),
+            json!({"file":"small", "start_column":5}),
+            json!({"file":"small", "start_line":4, "start_column":1}),
+        ] {
+            assert!(fixture.run("read_file", invalid).is_err());
+        }
+        fixture.write("binary", b"\xff\ntext");
+        assert!(fixture
+            .run("read_file", json!({"file":"binary", "start_line":2}))
+            .is_err());
+
+        fixture.write("too-far", vec![b'x'; WINDOW_SCAN_BYTES as usize + 1]);
+        let result = fixture
+            .run("read_file", json!({"file":"too-far", "start_line":2}))
+            .unwrap();
+        assert_eq!(result["stop"], "scanLimit");
+        assert_eq!(result["content"], "");
+        assert_eq!(result["scannedBytes"], WINDOW_SCAN_BYTES);
+        assert_eq!(result["nextLine"], Value::Null);
+
+        fixture.write("many-lines", "\n".repeat(505));
+        let result = fixture
+            .run("read_file", json!({"file":"many-lines", "end_line":505}))
+            .unwrap();
+        assert_eq!(result["stop"], "outputLimit");
+        assert_eq!(result["nextLine"], 501);
+        assert_eq!(result["nextColumn"], 0);
+        assert_eq!(result["content"].as_str().unwrap().lines().count(), 500);
+    }
 
     #[test]
     fn workspace_tools_reject_outside_paths_and_write_only_unique_exact_patches() {
