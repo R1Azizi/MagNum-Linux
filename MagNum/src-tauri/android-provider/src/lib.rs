@@ -1,6 +1,7 @@
 #![cfg(target_os = "android")]
 
 mod agent;
+mod document_workspace;
 mod lua_runner;
 
 use serde_json::Value;

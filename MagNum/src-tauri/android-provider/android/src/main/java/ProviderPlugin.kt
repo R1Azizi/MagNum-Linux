@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Dialog
 import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -34,6 +33,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 private const val origin = "https://chat.deepseek.com"
 private const val signInPath = "/sign_in"
@@ -248,38 +248,21 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    private var importing = false
+    private var pickingWorkspace = false
+    private val workspaces = DocumentWorkspace(activity.applicationContext)
 
     @Command
-    fun browseWorkspaces(invoke: Invoke) {
+    fun pickWorkspace(invoke: Invoke) {
         activity.runOnUiThread {
-            for (action in listOf(Intent.ACTION_VIEW, "android.provider.action.BROWSE")) {
-                try {
-                    activity.startActivity(WorkspaceDocumentsProvider.browse(activity, action))
-                    invoke.resolve()
-                    return@runOnUiThread
-                } catch (_: ActivityNotFoundException) {
-                    // Some Android versions register only one of the two browse actions.
-                } catch (_: SecurityException) {
-                    // Some file browsers reserve their browse activity for system callers.
-                }
-            }
-            invoke.reject("Open Android Files and look for MagNum Workspaces in its locations menu.")
-        }
-    }
-
-    @Command
-    fun importWorkspace(invoke: Invoke) {
-        activity.runOnUiThread {
-            if (importing) {
-                invoke.reject("A folder import is already open.")
+            if (pickingWorkspace) {
+                invoke.reject("The Android folder picker is already open.")
                 return@runOnUiThread
             }
-            importing = true
+            pickingWorkspace = true
             try {
-                startActivityForResult(invoke, WorkspaceImport.picker(), "workspacePicked")
+                startActivityForResult(invoke, DocumentWorkspace.picker(), "workspacePicked")
             } catch (_: ActivityNotFoundException) {
-                importing = false
+                pickingWorkspace = false
                 invoke.reject("Android folder selection is unavailable on this device.")
             }
         }
@@ -287,20 +270,29 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
 
     @ActivityCallback
     fun workspacePicked(invoke: Invoke, result: ActivityResult) {
-        val uri = result.data?.data
+        pickingWorkspace = false
+        val data = result.data
+        val uri = data?.data
         if (result.resultCode != Activity.RESULT_OK || uri == null) {
-            importing = false
             invoke.resolve(JSObject())
             return
         }
-        Thread {
-            val copy = runCatching { WorkspaceImport(activity).copy(uri) }
-            handler.post {
-                importing = false
-                copy.onSuccess { invoke.resolve(JSObject().put("path", it.absolutePath)) }
-                    .onFailure { invoke.reject(it.message ?: "Android could not import this folder.") }
-            }
-        }.start()
+        workspaceOperation(invoke) { workspaces.remember(uri, data.flags) }
+    }
+
+    @Command
+    fun workspaceDocument(invoke: Invoke) = workspaceOperation(invoke) { workspaces.perform(invoke.getArgs()) }
+
+    private fun workspaceOperation(invoke: Invoke, operation: () -> JSObject) {
+        workspaceExecutor.execute {
+            runCatching(operation)
+                .onSuccess { invoke.resolve(it) }
+                .onFailure { invoke.reject(it.message ?: "Android could not access the selected folder.") }
+        }
+    }
+
+    companion object {
+        private val workspaceExecutor = Executors.newSingleThreadExecutor()
     }
 
     @Command

@@ -1067,7 +1067,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
         {tab === 'changes' && <WorkspaceChangesPanel context={inspection} state={runInspection} editDetails={editDetails} requestEdits={onRequestEditsIds} />}
         {tab === 'review' && isAndroid && androidRunWorkspace && (
           <div className="mobile-provider-status">
-            <p>Workspace {androidRunWorkspace.split('/').pop()}</p>
+            <p>Workspace {androidRunWorkspace}</p>
             <button className="prompt-chip" onClick={onStopRun}>Stop run</button>
           </div>
         )}

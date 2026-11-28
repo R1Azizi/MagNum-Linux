@@ -145,7 +145,8 @@ const [networkRetry, setNetworkRetry] = useState<{ attempt: number; max: number 
   const [providersStatus, setProvidersStatus] = useState<{ deepseek: 'disconnected' | 'connecting' | 'connected'; gemini: 'disconnected' | 'connecting' | 'connected'; chatgpt: 'disconnected' | 'connecting' | 'connected' }>({ deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'disconnected' });
   const [androidTools, setAndroidTools] = useState<AndroidTool[] | null>(null);
   const [androidWorkspaceStatus, setAndroidWorkspaceStatus] = useState({ busy: false, message: '' });
-  const [androidRunWorkspace, setAndroidRunWorkspace] = useState('');
+  const [androidRunWorkspace, setAndroidRunWorkspace] = useState({ path: '', name: '' });
+  const [androidFolderName, setAndroidFolderName] = useState('');
   const [recentWorkspaces, setRecentWorkspaces] = useState<string[]>([]);
   const [terminalLogs, setTerminalLogs] = useState<{ line: string; kind: string; ts: number }[]>([]);
   const [patchHistory, setPatchHistory] = useState<{ file: string; success: boolean; message?: string; ts: number }[]>([]);
@@ -401,13 +402,14 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setAndroidWorkspaceStatus({ busy: Boolean(data.busy), message: data.message || '' });
             break;
           case 'android_run_workspace':
-            setAndroidRunWorkspace(data.path || '');
+            setAndroidRunWorkspace({ path: data.path || '', name: data.name || '' });
             break;
           case 'workspace_loaded':
             if (isAndroid) {
               setSelectedFileName('');
               setSelectedFileContent(null);
-              if (!activeCommand.current) setTermCwd(data.path);
+              setAndroidFolderName(data.name || '');
+              if (!activeCommand.current) setTermCwd(data.name || '');
             }
             setActiveWorkspace(data.path);
             setFileTree(data.tree || []);
@@ -936,7 +938,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     chatgptThink,
     setChatgptThink,
     recentWorkspaces,
-    androidTools, androidWorkspaceStatus, androidRunWorkspace,
+    androidTools, androidWorkspaceStatus, androidRunWorkspace, androidFolderName,
     sendAction,
     sendPrompt,
     stageAttachments,

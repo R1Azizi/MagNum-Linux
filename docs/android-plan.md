@@ -19,10 +19,9 @@ to the provider in the original conversation.
    verification that DeepSeek presents on the page.
 3. Tap **Return to MagNum**. When MagNum says **DeepSeek connected**, send a
    prompt from the composer. **Chat only** keeps the plain-text flow.
-4. Open **Workspace** to create a private workspace, select a saved workspace,
-   or import an Android folder. With a workspace selected, the same composer
-   starts an agent run. Reopening MagNum restores the provider session, local
-   chat history, and the selected workspace.
+4. Tap **Open folder** and choose your project in Android’s folder picker.
+   With a folder selected, the same composer starts an agent run. Reopening
+   MagNum restores the provider session, local chat history, and folder access.
 
 Provider connection status comes from the loaded page. An expired session
 requires signing in again. For a saved conversation, MagNum checks that the
@@ -52,20 +51,19 @@ are disabled.
 
 ## Workspaces and tools
 
-**Import Android folder** opens the system folder picker on supported devices
-and copies the chosen tree to MagNum's app-owned storage. Future edits and tests
-use that copy.
-Reopening the copy requires no access to the original folder. Import limits
-are 128 MiB, 4,000 entries and 24 directory levels. Virtual documents require
-a regular local copy for import.
+**Open folder** grants MagNum read and write access to your project through
+Android’s system picker. The agent’s file tools and Lua commands use the
+selected folder directly. Edits appear in that same folder in Android Files
+and in your editor. Tap the folder name in MagNum for a text preview or
+**Close folder** to return to chat-only mode.
 
-With a workspace selected, use **Workspace → View files in MagNum** to inspect
-text files. Use **Workspace → Open Android Files** and choose a folder under
-**MagNum Workspaces** to open or copy files, including binary files. You can
-also select **MagNum Workspaces** directly from the system file browser's
-locations menu. This location provides read-only access to the working copies,
-including workspaces created by earlier versions of MagNum. To work on an
-external copy, copy it to a writable folder in Android Files.
+Choose a writable project folder. Android restricts selection of some system
+locations. If access is lost, open the folder again to grant access.
+[Android folder access](https://developer.android.com/training/data-storage/shared/documents-files)
+
+Older private workspaces remain available for copying under **MagNum Legacy
+Workspaces** in Android Files. Copy a legacy project to a writable folder to
+open it as a project.
 
 Android dispatches listing, literal search, numbered UTF-8 reads, creation
 and patching in-process through `magnum-core` and `magnum-fs`. The agent
@@ -114,8 +112,8 @@ and the provider menu in a new chat, sent a test prompt with MagNum's setup
 instructions, and displayed the live reply. A cold restart restored the signed-in
 connection and the local reply.
 
-The agent workflow was exercised on the same ARM64 Redmi Note 9S running
-Android 12. Starting from a restored DeepSeek sign-in, the system picker
+The previous import-based agent workflow was exercised on the same ARM64 Redmi
+Note 9S running Android 12. Starting from a restored DeepSeek sign-in, the system picker
 imported a project with `src/math.lua` and `tests/test.lua`. In normal
 MagNum chat, the agent read both files and reproduced the failing addition
 assertion (exit 1). It patched subtraction to addition in the working copy.

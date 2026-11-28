@@ -9,6 +9,7 @@ import { stripSkillPrefix } from '../../utils/skills';
 
 import { NethersLogo } from '../shared/NethersLogo';
 import { RepoPickerMenu, isScratchPath } from '../shared/RepoPicker';
+import { isAndroid } from '../../utils/platform';
 
 interface LeftSidebarProps {
   activeWorkspace: string;
@@ -134,9 +135,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             <span style={{ fontSize: 11, color: 'var(--text-dim)', fontWeight: 700, letterSpacing: 0.4 }}>Repositories</span>
             <div style={{ display: 'flex', gap: 2 }}>
               <button className="hover-bright" onClick={onOpenFilters} style={iconBtn} title="Filters"><Sliders size={12} /></button>
-              <button ref={addBtnRef} className="hover-bright" onClick={openPopover} style={iconBtn} title="Add repository folder">
+              {!isAndroid && <button ref={addBtnRef} className="hover-bright" onClick={openPopover} style={iconBtn} title="Add repository folder">
                 <FolderPlus size={13} />
-              </button>
+              </button>}
             </div>
           </div>
 
@@ -241,7 +242,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         </div>
       </div>
 
-      <RepoPickerMenu
+      {!isAndroid && <RepoPickerMenu
         open={Boolean(popoverAnchor)}
         posStyle={{ position: 'fixed', top: popoverAnchor?.top ?? 0, left: popoverAnchor?.left ?? 0 }}
         onClose={() => setPopoverAnchor(null)}
@@ -252,7 +253,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         onScratch={onStartScratch}
         onOpenFolder={onOpenFolder}
         onBrowseInApp={onBrowseInApp}
-      />
+      />}
 
 
     </aside>

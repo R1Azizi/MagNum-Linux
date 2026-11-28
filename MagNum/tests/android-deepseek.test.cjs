@@ -89,8 +89,8 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
   const operations = [];
   let location = '/';
   let signedIn = false;
-  const project = '/data/data/magnum/files/agent-workspaces/project';
-  const other = '/data/data/magnum/files/agent-workspaces/other';
+  const project = 'content://com.android.externalstorage.documents/tree/primary%3AProjects%2Fproject';
+  const other = 'content://com.android.externalstorage.documents/tree/primary%3AProjects%2Fother';
   const tools = [
     { action: 'read_files', description: 'Read files.', args: '{"files":["src/math.lua"]}' },
     { action: 'patch_file', description: 'Patch files.', args: '{"patches":[]}' },
@@ -98,6 +98,9 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
   ];
   let agentTurn = -1;
   let nativeRun;
+  let picked = project;
+  const folders = new Map([[project, 'project'], [other, 'other']]);
+  const granted = new Set();
   const seenTools = [];
 
   Object.defineProperty(globalThis, 'localStorage', {
@@ -114,10 +117,14 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
       invoke: async (command, { request, output }) => {
         if (command === 'plugin:android-provider|android_agent') {
           if (request.action === 'capabilities') return { tools };
-          if (request.action === 'workspaces') return { paths: [project, other] };
-          if (request.action === 'inspect') return { tree: [] };
-          if (request.action === 'browse') {
-            throw new Error('Open Android Files and look for MagNum Workspaces in its locations menu.');
+          if (request.action === 'pick_folder') {
+            if (!picked) return {};
+            granted.add(picked);
+            return { path: picked };
+          }
+          if (request.action === 'inspect') {
+            assert.ok(granted.has(request.path));
+            return { tree: [], name: folders.get(request.path) };
           }
           if (request.action === 'begin') {
             assert.equal(request.path, project);
@@ -162,8 +169,8 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
               assert.equal(request.deepThink, true);
             } else if (request.prompt.endsWith('Fix the addition test')) {
               assert.match(request.prompt, /execute_command/);
-              assert.ok(request.prompt.includes(project));
-              assert.ok(!request.prompt.includes(other));
+              assert.match(request.prompt, /workspace for this run is "project"/);
+              assert.ok(!request.prompt.includes('content://'));
               agentTurn = 0;
             } else if (agentTurn !== -1) {
               assert.match(request.prompt, /^TOOL RESULT/);
@@ -204,6 +211,7 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
     socket.onmessage = event => events.push(JSON.parse(event.data));
     return {
       socket,
+      events,
       send: action => socket.send(JSON.stringify(action)),
       async until(predicate) {
         const deadline = Date.now() + 8500;
@@ -240,14 +248,25 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
     assert.equal(operations.filter(operation => operation === 'submit').length, 2);
     await client.until(event => event.event === 'task_finished');
 
-    client.send({ action: 'open_workspace', path: project });
+    client.send({ action: 'pick_folder' });
+    await client.until(event => event.event === 'workspace_loaded' && event.path === project && event.name === 'project');
+    assert.equal(saved.get('magnum_android_workspace'), project);
+
+    client.socket.close();
+    client = open();
     await client.until(event => event.event === 'workspace_loaded' && event.path === project);
-    client.send({ action: 'browse_workspaces' });
-    await client.until(event => event.event === 'android_workspace_status' && event.message?.includes('MagNum Workspaces'));
+    await client.until(event => event.event === 'android_provider_status' && event.status === 'ready');
+
+    picked = undefined;
+    const statusCount = client.events.filter(event => event.event === 'android_workspace_status').length;
+    client.send({ action: 'pick_folder' });
+    await client.until(() => client.events.filter(event => event.event === 'android_workspace_status').length === statusCount + 2);
+    assert.equal(saved.get('magnum_android_workspace'), project);
     client.send({ action: 'send_prompt', prompt: 'Fix the addition test', sessionId: reply.sessionId, autoApproveCommand: true });
     await client.until(event => event.event === 'patch_proposed');
     assert.deepEqual(seenTools, ['read_files']);
-    client.send({ action: 'open_workspace', path: other });
+    picked = other;
+    client.send({ action: 'pick_folder' });
     await client.until(event => event.event === 'workspace_loaded' && event.path === other);
     client.send({ action: 'new_chat' });
     await client.until(event => event.event === 'android_provider_status' && event.status === 'busy');

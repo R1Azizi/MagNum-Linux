@@ -1,8 +1,6 @@
 package com.green.magnum.provider
 
 import android.annotation.TargetApi
-import android.content.Context
-import android.content.Intent
 import android.database.MatrixCursor
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -18,11 +16,9 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.util.Locale
 
-internal const val workspaceDirectory = "agent-workspaces"
-
 private const val rootId = "workspaces"
 private const val rootDocumentId = "/"
-private const val title = "MagNum Workspaces"
+private const val title = "MagNum Legacy Workspaces"
 
 class WorkspaceDocumentsProvider : DocumentsProvider() {
     private val base get() = File(requireNotNull(context).filesDir, workspaceDirectory)
@@ -34,12 +30,14 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
             Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE,
             Root.COLUMN_FLAGS, Root.COLUMN_MIME_TYPES
         )).apply {
-            newRow()
-                .add(Root.COLUMN_ROOT_ID, rootId)
-                .add(Root.COLUMN_DOCUMENT_ID, rootDocumentId)
-                .add(Root.COLUMN_TITLE, title)
-                .add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_IS_CHILD)
-                .add(Root.COLUMN_MIME_TYPES, "*/*")
+            if (base.listFiles()?.any { it.isDirectory && !it.name.startsWith('.') } == true) {
+                newRow()
+                    .add(Root.COLUMN_ROOT_ID, rootId)
+                    .add(Root.COLUMN_DOCUMENT_ID, rootDocumentId)
+                    .add(Root.COLUMN_TITLE, title)
+                    .add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_IS_CHILD)
+                    .add(Root.COLUMN_MIME_TYPES, "*/*")
+            }
         }
 
     override fun queryDocument(documentId: String, projection: Array<out String>?): MatrixCursor =
@@ -146,12 +144,5 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
             .add(Document.COLUMN_FLAGS, 0)
             .add(Document.COLUMN_SIZE, if (isDirectory) null else file.length())
             .add(Document.COLUMN_LAST_MODIFIED, file.lastModified().takeIf { it > 0 })
-    }
-
-    companion object {
-        fun browse(context: Context, action: String): Intent {
-            val root = DocumentsContract.buildRootUri("${context.packageName}.workspaces", rootId)
-            return Intent(action).setDataAndType(root, Root.MIME_TYPE_ITEM)
-        }
     }
 }

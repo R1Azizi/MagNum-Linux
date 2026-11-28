@@ -1,17 +1,17 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 const MAX_TEXT: u64 = 256 * 1024;
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileNode {
     name: String,
     rel_path: String,
     is_dir: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     children: Vec<FileNode>,
 }
 
@@ -44,7 +44,7 @@ impl Workspace {
                             return Err(format!("Unsupported file type in {relative}."));
                         }
                         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                            return Err(e.to_string())
+                            return Err(e.to_string());
                         }
                         _ => (),
                     }
@@ -133,37 +133,7 @@ impl Workspace {
 
     pub fn search(&self, query: &str, relative: &str) -> Result<serde_json::Value, String> {
         let (tree, limited) = self.list(relative, 16, 1200)?;
-        let mut pending = tree.into_iter().rev().collect::<Vec<_>>();
-        let mut matches = Vec::new();
-        let mut scanned = 0;
-        while let Some(node) = pending.pop() {
-            if node.is_dir {
-                pending.extend(node.children.into_iter().rev());
-                continue;
-            }
-            if let Ok(text) = self.read(&node.rel_path) {
-                scanned += 1;
-                for (line, text) in text.lines().enumerate() {
-                    if text.contains(query) {
-                        matches.push(serde_json::json!({
-                            "file": node.rel_path, "line": line + 1,
-                            "text": text.chars().take(300).collect::<String>()
-                        }));
-                        if matches.len() == 40 {
-                            return Ok(
-                                serde_json::json!({ "matches": matches, "truncated": true }),
-                            );
-                        }
-                    }
-                }
-            }
-            if scanned == 200 {
-                return Ok(
-                    serde_json::json!({ "matches": matches, "truncated": !pending.is_empty() || limited }),
-                );
-            }
-        }
-        Ok(serde_json::json!({ "matches": matches, "truncated": limited }))
+        Ok(search_files(tree, limited, query, |path| self.read(path)))
     }
 
     pub fn mutate(&self, mut request: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -173,4 +143,39 @@ impl Workspace {
         request["atomic"] = true.into();
         Ok(super::request(request.to_string().as_bytes()))
     }
+}
+
+pub fn search_files(
+    tree: Vec<FileNode>,
+    limited: bool,
+    query: &str,
+    read: impl Fn(&str) -> Result<String, String>,
+) -> serde_json::Value {
+    let mut pending = tree.into_iter().rev().collect::<Vec<_>>();
+    let mut matches = Vec::new();
+    let mut scanned = 0;
+    while let Some(node) = pending.pop() {
+        if node.is_dir {
+            pending.extend(node.children.into_iter().rev());
+            continue;
+        }
+        if let Ok(text) = read(&node.rel_path) {
+            scanned += 1;
+            for (line, text) in text.lines().enumerate() {
+                if text.contains(query) {
+                    matches.push(serde_json::json!({
+                        "file": node.rel_path, "line": line + 1,
+                        "text": text.chars().take(300).collect::<String>()
+                    }));
+                    if matches.len() == 40 {
+                        return serde_json::json!({ "matches": matches, "truncated": true });
+                    }
+                }
+            }
+        }
+        if scanned == 200 {
+            return serde_json::json!({ "matches": matches, "truncated": !pending.is_empty() || limited });
+        }
+    }
+    serde_json::json!({ "matches": matches, "truncated": limited })
 }

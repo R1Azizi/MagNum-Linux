@@ -293,15 +293,10 @@ fn patch_one_with_edit(
     };
 
     if atomic {
-        let search = lf(&p.search);
-        let replace = lf(&p.replace);
-        if search.trim().is_empty() || normalized.match_indices(&search).count() != 1 {
-            return (false, "Search text must match exactly once. Read the file and retry with a unique snippet.".into());
-        }
-        let updated = normalized.replacen(&search, &replace, 1);
-        if updated.len() > 256 * 1024 {
-            return (false, "Patched file exceeds the 256 KiB text-file limit.".into());
-        }
+        let (updated, search, replace) = match exact_patch(&content, &p.search, &p.replace) {
+            Ok(patch) => patch,
+            Err(error) => return (false, error),
+        };
         return write_patch(&updated, &search, &replace, format!("Patched {}", p.file));
     }
 
@@ -388,6 +383,21 @@ fn patch_one_with_edit(
             p.file
         ),
     )
+}
+
+/// Applies a unique literal replacement and returns LF-normalized text and edit snippets.
+pub fn exact_patch(content: &str, search: &str, replace: &str) -> Result<(String, String, String), String> {
+    let content = lf(content);
+    let search = lf(search);
+    let replace = lf(replace);
+    if search.trim().is_empty() || content.match_indices(&search).count() != 1 {
+        return Err("Search text must match exactly once. Read the file and retry with a unique snippet.".into());
+    }
+    let updated = content.replacen(&search, &replace, 1);
+    if updated.len() > 256 * 1024 {
+        return Err("Patched file exceeds the 256 KiB text-file limit.".into());
+    }
+    Ok((updated, search, replace))
 }
 
 // ---------------- batch (dedupe + grouping + duplicate-anchor guard) ----------------

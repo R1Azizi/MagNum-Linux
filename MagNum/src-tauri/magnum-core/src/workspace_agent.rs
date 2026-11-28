@@ -1,8 +1,41 @@
-use magnum_fs::workspace::Workspace;
+use magnum_fs::workspace::{FileNode, Workspace, search_files};
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::Action;
+
+pub trait WorkspaceAccess: Send + Sync {
+    fn read(&self, path: &str) -> Result<String, String>;
+    fn list(&self, path: &str, depth: usize, limit: usize) -> Result<(Vec<FileNode>, bool), String>;
+    fn create(&self, path: &str, content: &str) -> Result<Value, String>;
+    fn patch(&self, patches: &[Value]) -> Result<Value, String>;
+
+    fn search(&self, query: &str, path: &str) -> Result<Value, String> {
+        let (tree, limited) = self.list(path, 16, 1200)?;
+        Ok(search_files(tree, limited, query, |path| self.read(path)))
+    }
+}
+
+impl WorkspaceAccess for Workspace {
+    fn read(&self, path: &str) -> Result<String, String> {
+        Workspace::read(self, path)
+    }
+
+    fn list(&self, path: &str, depth: usize, limit: usize) -> Result<(Vec<FileNode>, bool), String> {
+        Workspace::list(self, path, depth, limit)
+    }
+
+    fn create(&self, path: &str, content: &str) -> Result<Value, String> {
+        if self.resolve(path)?.exists() {
+            return Err("The destination already exists. Use patch_file to edit it.".into());
+        }
+        self.mutate(json!({ "op": "create_file", "file": path, "content": content }))
+    }
+
+    fn patch(&self, patches: &[Value]) -> Result<Value, String> {
+        self.mutate(json!({ "op": "patch_batch", "patches": patches }))
+    }
+}
 
 #[derive(Serialize)]
 pub struct Tool {
@@ -27,7 +60,7 @@ fn required<'a>(params: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 fn read(
-    workspace: &Workspace,
+    workspace: &dyn WorkspaceAccess,
     file: &str,
     from: usize,
     to: usize,
@@ -60,7 +93,7 @@ fn read(
     Ok(json!({ "file": file, "content": lines.join("\n"), "nextLine": next }))
 }
 
-pub fn dispatch(workspace: &Workspace, action: Action) -> Result<Value, String> {
+pub fn dispatch(workspace: &dyn WorkspaceAccess, action: Action) -> Result<Value, String> {
     let p = &action.params;
     match action.action.as_str() {
         "list_dir" => {
@@ -103,14 +136,10 @@ pub fn dispatch(workspace: &Workspace, action: Action) -> Result<Value, String> 
         "create_file" => {
             let path = required(p, "file")?;
             let content = required(p, "content")?;
-            let target = workspace.resolve(path)?;
-            if target.exists() {
-                return Err("The destination already exists. Use patch_file to edit it.".into());
-            }
             if content.len() > 64 * 1024 || content.contains('\0') {
                 return Err("New files must be text and at most 64 KiB.".into());
             }
-            workspace.mutate(json!({ "op": "create_file", "file": path, "content": content }))
+            workspace.create(path, content)
         }
         "patch_file" => {
             let patches = p["patches"]
@@ -131,7 +160,7 @@ pub fn dispatch(workspace: &Workspace, action: Action) -> Result<Value, String> 
                 }
                 workspace.read(file)?;
             }
-            workspace.mutate(json!({ "op": "patch_batch", "patches": patches }))
+            workspace.patch(patches)
         }
         other => Err(format!("Unsupported Android workspace tool: {other}")),
     }

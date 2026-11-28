@@ -17,7 +17,6 @@ type Action = {
   attachments?: unknown[];
   skill?: string;
   path?: string;
-  name?: string;
   filename?: string;
   commandId?: string;
   editIds?: number[];
@@ -27,6 +26,7 @@ type Action = {
 type Run = {
   id: string;
   workspace: string;
+  folder: string;
   sessionId?: string;
   cancelled: boolean;
   submitted: boolean;
@@ -87,6 +87,7 @@ export class AndroidProviderTransport implements ChatTransport {
   private needsRestore = false;
   private run?: Run;
   private workspace = '';
+  private folder = '';
   private workspaceVersion = 0;
   private tools: AndroidTool[] = [];
   private workspaceBusy = false;
@@ -214,31 +215,38 @@ export class AndroidProviderTransport implements ChatTransport {
   }
 
   private async restoreWorkspace() {
+    const saved = localStorage.getItem(workspaceKey) || '';
+    const restoreFolder = saved.startsWith('content://');
+    if (restoreFolder) {
+      this.workspaceBusy = true;
+      this.emit('android_workspace_status', { busy: true });
+    }
     try {
       this.tools = (await androidAgent<{ tools: AndroidTool[] }>('capabilities')).tools;
-      const paths = await this.listWorkspaces();
-      const saved = localStorage.getItem(workspaceKey);
-      if (saved && paths.includes(saved) && !this.workspaceVersion) await this.selectWorkspace(saved);
+      if (restoreFolder) {
+        await this.selectWorkspace(saved);
+        this.emit('android_workspace_status');
+      }
     } catch (error) {
-      this.emit('android_workspace_status', { message: errorMessage(error) });
+      if (restoreFolder || !this.workspaceBusy) {
+        this.emit('android_workspace_status', { message: errorMessage(error) });
+      }
     } finally {
+      if (restoreFolder) this.workspaceBusy = false;
       this.emit('android_workspace_capabilities', { tools: this.tools });
     }
   }
 
-  private async listWorkspaces() {
-    const { paths } = await androidAgent<{ paths: string[] }>('workspaces');
-    this.emit('recent_workspaces', { workspaces: paths });
-    return paths;
-  }
-
   private async selectWorkspace(path: string) {
     const version = ++this.workspaceVersion;
-    const { tree } = path ? await androidAgent<{ tree: FileNode[] }>('inspect', { path }) : { tree: [] };
+    const { tree, name } = path
+      ? await androidAgent<{ tree: FileNode[]; name: string }>('inspect', { path })
+      : { tree: [], name: '' };
     if (version !== this.workspaceVersion) return;
     localStorage.setItem(workspaceKey, path);
     this.workspace = path;
-    this.emit('workspace_loaded', { path, tree });
+    this.folder = name;
+    this.emit('workspace_loaded', { path, tree, name });
   }
 
   private async changeWorkspace(action: Action) {
@@ -246,15 +254,11 @@ export class AndroidProviderTransport implements ChatTransport {
     this.workspaceBusy = true;
     this.emit('android_workspace_status', { busy: true });
     try {
-      if (action.action === 'open_workspace') {
-        await this.selectWorkspace(action.path || '');
+      if (action.action === 'close_folder') {
+        await this.selectWorkspace('');
       } else {
-        const operation = action.action === 'create_workspace' ? 'create' : 'import';
-        const { path } = await androidAgent<{ path?: string }>(operation, { name: action.name || '' });
-        if (path) {
-          await this.listWorkspaces();
-          await this.selectWorkspace(path);
-        }
+        const { path } = await androidAgent<{ path?: string }>('pick_folder');
+        if (path) await this.selectWorkspace(path);
       }
       this.emit('android_workspace_status');
     } catch (error) {
@@ -384,7 +388,7 @@ export class AndroidProviderTransport implements ChatTransport {
     this.emit('tool_started', { action, target, sessionId: session.id });
     const label = `${action.replace(/_/g, ' ')}${target ? ` · ${target}` : ''}`;
     this.emit('agent_status', { text: label });
-    if (command) this.emit('terminal_echo', { commandId: run.id, command, cwd: run.workspace });
+    if (command) this.emit('terminal_echo', { commandId: run.id, command, cwd: run.folder });
     let result: ToolResult;
     try {
       result = await androidAgent<ToolResult>('tool', {
@@ -396,7 +400,7 @@ export class AndroidProviderTransport implements ChatTransport {
     }
     if (command) {
       this.emit('terminal_exit', { commandId: run.id, code: result.exitCode, status: result.status || 'failed' });
-      this.emit('terminal_prompt', { commandId: run.id, cwd: this.workspace });
+      this.emit('terminal_prompt', { commandId: run.id, cwd: this.folder });
     }
     this.emit('tool_result', { ...result, action, target, sessionId: session.id,
       status: result.status || (result.success === false ? 'failed' : 'completed'), message: result.error || result.message });
@@ -410,7 +414,7 @@ export class AndroidProviderTransport implements ChatTransport {
       if (this.workspace === run.workspace) {
         const version = this.workspaceVersion;
         const tree = await androidAgent<{ tree: FileNode[] }>('inspect', { path: run.workspace }).catch(() => undefined);
-        if (tree && version === this.workspaceVersion) this.emit('workspace_loaded', { path: run.workspace, tree: tree.tree });
+        if (tree && version === this.workspaceVersion) this.emit('workspace_loaded', { path: run.workspace, name: this.folder, tree: tree.tree });
       }
     }
     const note = command
@@ -429,16 +433,21 @@ export class AndroidProviderTransport implements ChatTransport {
       this.emit('error', { message: 'Android provider chat accepts up to 65,000 characters of plain text.' });
       return;
     }
+    if (this.workspaceBusy) {
+      this.emit('session_access', { status: this.access, detail: this.statusDetail, requestId: action.requestId });
+      this.emit('error', { message: 'Wait for the folder to finish opening before sending.' });
+      return;
+    }
     if (this.run || this.access !== 'ready' || (action.sessionId || undefined) !== this.current?.id) {
       this.emit('session_access', { status: this.access, detail: this.statusDetail, requestId: action.requestId });
       this.emit('error', { message: 'DeepSeek is still connecting or changing chats. Try again when it is connected.' });
       return;
     }
 
-    const run: Run = { id: crypto.randomUUID(), workspace: this.workspace, cancelled: false, submitted: false, providerPending: false };
+    const run: Run = { id: crypto.randomUUID(), workspace: this.workspace, folder: this.folder, cancelled: false, submitted: false, providerPending: false };
     this.run = run;
     clearTimeout(this.timer);
-    this.emit('android_run_workspace', { path: run.workspace });
+    this.emit('android_run_workspace', { path: run.workspace, name: run.folder });
     let session = this.current;
     const viewVersion = this.viewVersion;
     let failure = false;
@@ -448,7 +457,7 @@ export class AndroidProviderTransport implements ChatTransport {
         if (run.cancelled) return;
         this.tools = (await androidAgent<{ tools: AndroidTool[] }>('capabilities')).tools;
       }
-      const providerPrompt = run.workspace ? agentPrompt(run.workspace, this.tools, prompt)
+      const providerPrompt = run.workspace ? agentPrompt(run.folder, this.tools, prompt)
         : session?.systemPromptSent && !session.workspacePath ? prompt : `${systemPrompt}
 
 USER TASK:
@@ -546,16 +555,9 @@ Continue the requested task with exactly one fenced JSON action.`;
       case 'send_prompt':
         void this.sendPrompt(action);
         break;
-      case 'create_workspace':
-      case 'import_workspace':
-      case 'open_workspace':
+      case 'pick_folder':
+      case 'close_folder':
         void this.changeWorkspace(action);
-        break;
-      case 'browse_workspaces':
-        this.emit('android_workspace_status');
-        void androidAgent('browse').catch(error => {
-          this.emit('android_workspace_status', { message: errorMessage(error) });
-        });
         break;
       case 'read_file':
         if (action.filename) void this.inspectFile(action.filename);

@@ -85,7 +85,6 @@ export default function App() {
 
   const [isFilterModalOpen, setIsFilterModalOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [workspaceControlsOpen, setWorkspaceControlsOpen] = useState(false);
   const [autoApplyPatch, setAutoApplyPatch] = useState<boolean>(() => {
     const saved = localStorage.getItem('magnum_autopatch');
     return saved === null ? true : saved === '1';
@@ -146,7 +145,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     diagnosticResult,
     providersStatus,
     recentWorkspaces,
-    androidTools, androidWorkspaceStatus, androidRunWorkspace,
+    androidTools, androidWorkspaceStatus, androidRunWorkspace, androidFolderName,
     sendAction,
     sendPrompt,
     loadSession,
@@ -182,7 +181,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
   const handleOpenFolder = useCallback(async () => {
     if (isAndroid) {
       setIsSettingsOpen(false);
-      setWorkspaceControlsOpen(open => !open);
+      sendAction('pick_folder');
       return;
     }
     try {
@@ -201,7 +200,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
 
 
 
-  const repoName = activeWorkspace ? activeWorkspace.split(/[\\/]/).filter(Boolean).pop() || activeWorkspace : 'No Repo';
+  const repoName = isAndroid ? androidFolderName || 'No Repo' : activeWorkspace ? activeWorkspace.split(/[\\/]/).filter(Boolean).pop() || activeWorkspace : 'No Repo';
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -255,7 +254,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     <div className={`app-shell${compactLayout ? ' app-shell--compact' : ''}`}>
       
 <TopMenuBar
-  activeWorkspace={activeWorkspace}
+  activeWorkspace={isAndroid ? androidFolderName : activeWorkspace}
   isSidebarOpen={isSidebarOpen}
   onToggleSidebar={toggleSidebar}
   onNewChat={newChat}
@@ -303,7 +302,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
                 if (compactLayout) closeDrawer();
               }}
               onOpenFolder={handleOpenFolder}
-              onBrowseInApp={handleBrowseInApp}
+              onBrowseInApp={isAndroid ? undefined : handleBrowseInApp}
               onOpenWorkspace={(p) => openWorkspace(p)}
               onStartScratch={() => sendAction('start_scratch')}
               onOpenFilters={() => setIsSettingsOpen(true)}
@@ -335,18 +334,13 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
               </section>
             )}
             {isAndroid && <AndroidWorkspace
-              path={activeWorkspace}
-              runPath={androidRunWorkspace}
-              paths={recentWorkspaces}
-              tools={androidTools}
+              folder={androidFolderName}
+              runFolder={androidRunWorkspace.name}
+              differentRunFolder={Boolean(androidRunWorkspace.path && androidRunWorkspace.path !== activeWorkspace)}
               status={androidWorkspaceStatus}
-              expanded={workspaceControlsOpen}
-              onToggle={() => setWorkspaceControlsOpen(open => !open)}
-              onSelect={openWorkspace}
-              onCreate={name => sendAction('create_workspace', { name })}
-              onImport={() => sendAction('import_workspace')}
+              onOpen={handleOpenFolder}
+              onClose={() => sendAction('close_folder')}
               onViewFiles={() => openRightTab('files')}
-              onBrowseFiles={() => sendAction('browse_workspaces')}
               onTerminal={() => openRightTab('terminal')}
             />}
             {!isAndroid && sendBlocked && <section role="status" style={{ padding: '10px 16px', background: 'var(--bg-card)' }}>
@@ -371,7 +365,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
                 onToggleDeepThink={() => setDeepThink(!isDeepThink)}
                 onToggleAutoPatch={() => setAutoApplyPatch(!autoApplyPatch)}
                 onOpenFolder={handleOpenFolder}
-                onBrowseInApp={handleBrowseInApp}
+                onBrowseInApp={isAndroid ? undefined : handleBrowseInApp}
                 onSubmit={(text, attachments, skillId) => sendPrompt(text, autoApplyPatch, [], ignoredPatterns, attachments, skillId, !requireCommandApproval)}
                 onOpenIDE={() => sendAction('open_workspace_explorer')}
                 activeRightTab={rightPanelTab}
@@ -477,7 +471,7 @@ isRunning={isRunning}
             messages={messages}
             revertedIds={revertedEditIds}
             onRevertEdits={isAndroid ? undefined : ids => sendAction('revert_edits', { editIds: ids })}
-            androidRunWorkspace={androidRunWorkspace}
+            androidRunWorkspace={androidRunWorkspace.name}
             androidCommandHelp={androidTools?.find(tool => tool.action === 'execute_command')?.description}
             onStopRun={() => sendAction('stop_task', { runId })}
             terminalLogs={terminalLogs}
@@ -517,13 +511,13 @@ isRunning={isRunning}
       />
       <AppDialogHost />
       <ImageViewerHost />
-      <FolderPickerModal
+      {!isAndroid && <FolderPickerModal
         open={folderPickerOpen}
         notice={folderPickerNotice}
         onClose={() => setFolderPickerOpen(false)}
         onPick={(p) => { setFolderPickerOpen(false); openWorkspace(p); }}
         browseDir={browseDir}
-      />
+      />}
     </div>
     </UpdateGate>
   );

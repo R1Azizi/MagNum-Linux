@@ -8,8 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use magnum_core::workspace_agent::Tool;
-use magnum_fs::workspace::Workspace;
+use magnum_core::workspace_agent::{Tool, WorkspaceAccess};
 use mlua::{
     ChunkMode, Error, Function, HookTriggers, Lua, LuaOptions, StdLib, Value, Variadic, VmState,
 };
@@ -26,7 +25,7 @@ pub const COMMAND_TOOL: Tool = Tool {
 };
 
 pub fn run(
-    workspace: Arc<Workspace>,
+    workspace: Arc<dyn WorkspaceAccess>,
     command: &str,
     cancelled: Arc<AtomicBool>,
     output: Channel<Json>,
@@ -90,7 +89,7 @@ pub fn run(
 }
 
 fn execute(
-    workspace: Arc<Workspace>,
+    workspace: Arc<dyn WorkspaceAccess>,
     path: &str,
     text: &str,
     cancelled: Arc<AtomicBool>,
