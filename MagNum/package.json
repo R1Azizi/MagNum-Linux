@@ -12,6 +12,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "android:init": "tauri android init",
+    "postandroid:init": "node scripts/configure-android.js",
     "android:dev": "tauri android dev",
     "android:build": "tauri android build --apk",
     "android:build:aab": "tauri android build --aab",

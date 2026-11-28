@@ -33,7 +33,14 @@ npm ci --prefix src-tauri/resources/backend
 npm run tauri dev
 ```
 
-On Linux, `npm run desktop:build` uses the Linux bundle configuration for Debian and AppImage packages. On Windows, install the root and installer dependencies with `npm ci` and `npm ci --prefix installer` from the repository root. Run `node build-setup.js` there to build `installer/src-tauri/target/release/MagNum-Setup.exe`.
+### Desktop releases
+
+Use a fresh checkout for each release build. The desktop app and the Windows installer share version 0.2.1.
+
+- **Linux.** From `MagNum/`, run `npm ci`, `npm ci --omit=dev --prefix src-tauri/resources/backend`, then `FORCE_FS_BUILD=1 npm run desktop:build`. Tauri builds Debian and AppImage packages under `src-tauri/target/release/bundle/`. Inspect that both `backend/magnum-fs` and `backend/owned-shell` are executable in the package and that the backend JavaScript and Node dependencies are present. The packaged app uses system Node.js and a supported system browser. Launch the installed package and check folder picking and the embedded WebKitGTK browser.
+- **Windows.** On a Windows runner with the Tauri prerequisites and PowerShell, run `npm ci --prefix MagNum`, `npm ci --omit=dev --prefix MagNum/src-tauri/resources/backend`, and `npm ci --prefix installer` from the repository root. Run `node build-setup.js` to build the custom `installer/src-tauri/target/release/MagNum-Setup.exe`. The base Tauri config disables stock bundling. The setup script embeds the desktop executable and backend, including Node, `magnum-fs.exe` and `owned-shell.ps1`. For a release, place the existing updater private key at `%USERPROFILE%\.tauri\magnum.key` and provide its password as `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if needed. Verify that the script produces `MagNum-Setup.exe.sig` for that exact executable. On a Windows runner, test a fresh install and an update from the prior release against the existing updater endpoint and key.
+
+See the [Android release instructions](docs/android-release.md) for APK generation, signing, and upgrade checks.
 
 ### Desktop preview
 

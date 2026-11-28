@@ -1,9 +1,11 @@
 {
   "identifier": "android-browser",
-  "description": "Allow the main Android WebView to open HTTP and HTTPS pages in Custom Tabs",
+  "description": "Core and browser permissions for the main Android WebView",
   "platforms": ["android"],
   "windows": ["main"],
   "permissions": [
+    "core:default",
+    "opener:default",
     {
       "identifier": "opener:allow-open-url",
       "allow": [

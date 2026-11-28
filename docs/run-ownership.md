@@ -52,3 +52,19 @@ Session 3 integrated the desktop WebSocket snapshot, run and command IDs, and na
 - **Android workspace and layout.** Use Android's system folder picker to grant and restore a document tree. Test file inspection, edit approval and rejection, Lua command output and Stop, and switching folders while a run retains its original tree. Check compact drawers, the soft keyboard, and Persian labels and RTL text direction on the native WebView. ADB listed zero devices during Session 3. See the [Android usage guide](android-plan.md).
 - **Windows desktop.** Build and launch the packaged Tauri app and installer. Exercise the WebView2 bridge, provider profile attach and reconnect, browser show and hide, and focus return after DeepSeek verification. Run the ownership fixtures and verify that Stop and terminal interrupt clean up their own Windows Job Object process trees.
 - **Linux desktop packaging and live providers.** Smoke-test native and fallback folder picking, the embedded WebKitGTK view, and provider windows under the supported display sessions. With live provider accounts, check saved-session access, the ChatGPT memory notice, and the provider limit UI. The Linux fixtures use local provider pages.
+
+## Release configuration handoff
+
+Session 4 starts from merge commit `2f80f22` on `integration/android-0.2.2`, with fork baseline `36c16d1` and upstream `d7746af`.
+
+| Platform | Effective configuration |
+| --- | --- |
+| Linux | Desktop 0.2.1. Debian and AppImage bundles use the Linux backend resource map. It includes the executable `magnum-fs` and `owned-shell` helpers, backend JavaScript and package manifests, and production Node dependencies. The Debian browser and Zenity dependencies remain in the overlay. |
+| Windows | Desktop 0.2.1 uses the base config. The existing updater endpoint and public key remain in effect. The custom 0.2.1 installer uses `com.green.magnum.installer`, with stock bundling disabled for both executables. The payload includes the rebuilt Windows filesystem helper. |
+| Android | 0.2.3 / 2003 uses `com.green.magnum`, min SDK 24 and target SDK 36. The Android overlay excludes desktop resources and updater config. The main WebView uses the Android browser and provider capabilities. Fresh Gradle generation sets the SDK and installs the launcher icons. |
+
+Use the [desktop release steps](../README.md#desktop-releases) and [Android release steps](android-release.md). Verify the installed app flows listed under Session 4 platform verification on a Windows runner, an Android ARM64 device, and the Linux display sessions and live provider accounts used for release testing.
+
+- Android generation and build passed in a fresh worktree with `npm ci`, `npm run android:init -- --ci --skip-targets-install`, and `npm run android:build -- --target aarch64 --split-per-abi --ci`. The signed verification APK reports ARM64, package `com.green.magnum`, version 0.2.3 / 2003, and SDK 24–36. Its signer SHA-256 matches 0.2.2. APK ZIP alignment and all ELF load segments passed the 16 KiB checks. ADB found no device.
+- Windows app and installer `cargo check --locked --target x86_64-pc-windows-gnu` passed. The installer check used a fixture ZIP payload. The `magnum-fs` release cross-build and installer frontend `npm run build` passed. The custom installer, WebView2, updater installation, and Windows process lifecycle require a Windows runner.
+- Linux `FORCE_FS_BUILD=1 npm run build:fs` and `npm run desktop:build -- --bundles deb,appimage` passed. The amd64 Debian and AppImage packages both contain executable helpers, backend JavaScript, and production Node dependencies at the expected paths. The Debian metadata includes Zenity and the supported browser alternatives. The extracted Debian app and the AppImage launcher both started and connected their UI to the packaged Node backend on the Linux host.

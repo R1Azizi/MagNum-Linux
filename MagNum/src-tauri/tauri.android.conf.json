@@ -1,11 +1,18 @@
 {
   "productName": "MagNum",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "build": {
     "beforeBuildCommand": "npm run build:frontend",
     "beforeDevCommand": "npm run dev:frontend"
   },
+  "plugins": {
+    "updater": null
+  },
   "bundle": {
-    "resources": null
+    "resources": null,
+    "android": {
+      "minSdkVersion": 24,
+      "versionCode": 2003
+    }
   }
 }

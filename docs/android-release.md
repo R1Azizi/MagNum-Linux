@@ -1,6 +1,6 @@
 # MagNum Android release
 
-The release build uses application ID `com.green.magnum`, supports Android 7.0 or later (API 24), and targets Android 16 (API 36). The sideloading artifact contains the ARM64 (`arm64-v8a`) native library. Version 0.2.2 uses Android version code 2002. Keep the application ID and signing key for updates, and increase the version code for each new release.
+The release build uses application ID `com.green.magnum`, supports Android 7.0 or later (API 24), and targets Android 16 (API 36). The sideloading artifact contains the ARM64 (`arm64-v8a`) native library. Version 0.2.3 uses Android version code 2003, following the signed 0.2.2 build at 2002. Set the version and `bundle.android.versionCode` in `MagNum/src-tauri/tauri.android.conf.json` for each release. Keep the application ID and signing key, and use a code higher than every APK you have distributed under that ID.
 
 ## Build the APK
 
@@ -16,14 +16,10 @@ rustup target add aarch64-linux-android
 cd MagNum
 npm ci
 npm run android:init -- --ci --skip-targets-install
-gradle_file=src-tauri/gen/android/app/build.gradle.kts
-sed -i.bak -E 's/(compileSdk|targetSdk) = [0-9]+/\1 = 36/' "$gradle_file"
-rm "$gradle_file.bak"
-cp -R src-tauri/icons/android/. src-tauri/gen/android/app/src/main/res/
 npm run android:build -- --target aarch64 --split-per-abi --ci
 ```
 
-Run `android:init` on a fresh checkout to create the ignored Gradle project. If you reuse an older generated project, preserve any local customizations and make sure `app/src/main/assets/backend` is absent. That directory may contain stale desktop resources. Set both launcher labels in `app/src/main/res/values/strings.xml` to `MagNum` if they were generated with an earlier app name.
+Use a fresh checkout for releases. The init command creates the ignored Gradle project, applies SDK 36 and copies the tracked launcher icons. The Android overlay uses the frontend build hook and excludes the desktop backend. If you reuse a generated project, check for stale content under `app/src/main/assets` before building.
 
 ## Sign and verify
 
@@ -35,10 +31,10 @@ From `MagNum/`, set `MAGNUM_ANDROID_KEYSTORE` to the private keystore path. `apk
 build_tools="$ANDROID_HOME/build-tools/36.0.0"
 unsigned=src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk
 version=$(node -p "require('./src-tauri/tauri.android.conf.json').version")
-out=../release
+mkdir -p ../release
+out=$(mktemp -d "../release/android-$version.XXXXXXXX")
 name="MagNum-$version-android-arm64.apk"
 work_dir=$(mktemp -d)
-mkdir -p "$out"
 
 "$build_tools/zipalign" -P 16 -f 4 "$unsigned" "$work_dir/aligned.apk"
 "$build_tools/apksigner" sign --ks "$MAGNUM_ANDROID_KEYSTORE" \
@@ -51,7 +47,7 @@ rm "$work_dir/aligned.apk"
 rmdir "$work_dir"
 ```
 
-Confirm the expected package, version, ABI, and minimum SDK in the metadata. Extract `lib/arm64-v8a/libmagnum_lib.so` from the APK and run `llvm-readelf -lW` on it. The `LOAD` segments should report `0x4000` alignment. This checks the native library itself in addition to the APK alignment check above.
+Use `apksigner verify --print-certs` on the last distributed APK and compare the signer certificate SHA-256 digest with the new APK. Confirm the package ID, version name and code, ABI, minimum SDK and target SDK in the metadata before publishing. Extract `lib/arm64-v8a/libmagnum_lib.so` from the APK and run `llvm-readelf -lW` on it. The `LOAD` segments should report `0x4000` alignment. This checks the native library itself in addition to the APK alignment check above.
 
 For an install check, run `adb install -r "$out/$name"` on an ARM64 device with a clean install or a prior release signed with the same key. Launch MagNum and follow the [Android usage guide](android-plan.md).
 
@@ -59,4 +55,4 @@ See the [Android APK signing reference](https://developer.android.com/tools/apks
 
 ## Publish on GitHub
 
-Push the release commit, then create a GitHub Release from that commit with a version tag such as `v0.2.2-android`. Attach the signed APK and its `.sha256` file from `release/`. List the supported Android version and ABI in the release notes.
+Push the release commit, then create a GitHub Release from that commit with a version tag such as `v0.2.3-android`. Attach the signed APK and its `.sha256` file from the new release subdirectory. List the supported Android version and ABI in the release notes.

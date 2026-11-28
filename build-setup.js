@@ -15,9 +15,9 @@ const PAYLOAD_DIR = path.join(ROOT, 'target', 'release');
 const PAYLOAD_ZIP = path.join(PAYLOAD_DIR, 'app_payload.zip');
 const STAGE_DIR = path.join(ROOT, 'target', 'payload_stage');
 
-function run(cmd, cwd) {
+function run(cmd, cwd, env = process.env) {
   console.log(`\n> ${cmd}  (cwd: ${cwd})`);
-  execSync(cmd, { cwd, stdio: 'inherit' });
+  execSync(cmd, { cwd, env, stdio: 'inherit' });
 }
 
 function stagePayload() {
@@ -105,7 +105,7 @@ function main() {
   console.log(`Target Version: ${version}`);
 
   console.log('\n[0/4] Building Rust filesystem engine...');
-  run('npm run build:fs', MAGNUM_DIR);
+  run('npm run build:fs', MAGNUM_DIR, { ...process.env, FORCE_FS_BUILD: '1' });
 
   console.log('\n[1/4] Building main MagNum app (tauri build)...');
   run('npm run tauri build', MAGNUM_DIR);
