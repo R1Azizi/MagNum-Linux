@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { GitResult, GitLayer, InspectionCapabilities, ModelProvider, RunActivity, RunActivityEvent, RunSummary, EditDetail } from '../../types';
+import type { Cursor } from '../../hooks/androidChatHistory';
 import { LocalRunActivity } from '../../hooks/localRunActivity';
 import { translations, type Language } from '../../i18n/translations';
 import { formatDuration } from '../../utils/time';
@@ -18,7 +19,7 @@ export interface InspectionContext {
   request: Request;
   localActivity: LocalRunActivity;
 }
-type History = { runs: RunSummary[]; hasMore: boolean };
+type History = { runs: RunSummary[]; hasMore: boolean; next?: Cursor };
 type HistoryPage = History & { scope: string };
 type OlderEvents = { scope: string; events: RunActivityEvent[]; hasEarlier: boolean };
 
@@ -48,6 +49,12 @@ export function useInspectionRuns(context: InspectionContext, enabled: boolean) 
   const selected = selection?.scope === scope && runs.some(run => run.runId === selection.id) ? selection.id
     : runs.find(run => run.runId === activeRunId)?.runId || runs[0]?.runId || '';
   const detailScope = JSON.stringify([scope, selected]);
+  const historyScope = useRef({ scope });
+  const activityScope = useRef({ detailScope });
+  if (historyScope.current.scope !== scope) historyScope.current = { scope };
+  if (activityScope.current.detailScope !== detailScope) activityScope.current = { detailScope };
+  useEffect(() => setLoadingRuns(false), [scope]);
+  useEffect(() => setLoadingOlder(false), [detailScope]);
   const details = capabilities.runActivity
     ? (activity?.scope === detailScope ? activity.run : undefined)
     : localRuns.find(run => run.runId === selected);
@@ -85,9 +92,13 @@ export function useInspectionRuns(context: InspectionContext, enabled: boolean) 
 
   async function loadRuns() {
     setLoadingRuns(true);
-    const reply = await request<History>('get_run_history', { sessionId, provider, offset: runs.length });
+    const requested = historyScope.current;
+    const before = (previousPages ?? lastPage)?.next;
+    const reply = await request<History>('get_run_history', { sessionId, provider,
+      ...(before ? { before } : { offset: runs.length }) });
+    if (historyScope.current !== requested) return;
     if (reply) {
-      setMoreRuns({ scope, hasMore: reply.hasMore,
+      setMoreRuns({ scope, hasMore: reply.hasMore, next: reply.next,
         runs: mergeById(previousPages?.runs || [], reply.runs, run => run.runId) });
     }
     setRequestError(!reply);
@@ -96,9 +107,11 @@ export function useInspectionRuns(context: InspectionContext, enabled: boolean) 
 
   async function loadEarlier() {
     setLoadingOlder(true);
+    const requested = activityScope.current;
     const reply = await request<{ activity: RunActivity | null }>('get_run_activity', {
       sessionId, provider, activityRunId: selected, before: events[0]?.id
     });
+    if (activityScope.current !== requested) return;
     if (reply?.activity) {
       setOlder({ scope: detailScope, hasEarlier: reply.activity.hasEarlier,
         events: mergeById(earlier?.events || [], reply.activity.events, event => event.id) });

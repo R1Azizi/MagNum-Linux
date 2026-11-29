@@ -29,6 +29,7 @@ export interface ChatMessage {
   command?: string;
   androidSubmission?: AndroidEffectOutcome;
   androidContinuation?: unknown;
+  androidEffect?: AndroidRunCheckpoint['effect'];
 }
 
 export interface FileNode {
@@ -140,6 +141,7 @@ export interface AndroidRunCheckpoint extends AndroidRunIdentity {
   conversationPath?: string;
   turn?: AndroidTurnBinding;
   providerPending: boolean;
+  stopRequested?: boolean;
   effect?: {
     kind: 'submit' | 'tool';
     turnId: string;
@@ -169,8 +171,8 @@ export interface AndroidExecutionState {
   review: AndroidReview | null;
   status: string;
   notice: string;
+  storageError?: string;
   completion: AndroidRunCompletion | null;
-  recovered?: AndroidRunCompletion[];
   cleanupPending: boolean;
   openReview?: boolean;
 }

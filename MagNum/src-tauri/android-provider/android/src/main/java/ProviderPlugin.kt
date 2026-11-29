@@ -56,6 +56,7 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
     private var generation = UUID.randomUUID().toString()
     private val evaluations = mutableMapOf<Invoke, WebView>()
     private val journal = RunJournal(activity.applicationContext)
+    private val history = ChatHistory(activity.applicationContext)
 
     override fun load(webView: WebView) {
         val topMargin = (webView.layoutParams as ViewGroup.MarginLayoutParams).topMargin
@@ -277,6 +278,15 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Command
+    fun chatHistory(invoke: Invoke) {
+        historyExecutor.execute {
+            runCatching { history.perform(invoke.getArgs()) }
+                .onSuccess { invoke.resolve(it) }
+                .onFailure { invoke.reject(it.message ?: "Android could not save chat and Activity.") }
+        }
+    }
+
     private var pickingWorkspace = false
     private val workspaces = DocumentWorkspace(activity.applicationContext)
 
@@ -327,6 +337,7 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
 
     companion object {
         private val journalExecutor = Executors.newSingleThreadExecutor()
+        private val historyExecutor = Executors.newSingleThreadExecutor()
         private val workspaceExecutor = Executors.newSingleThreadExecutor()
     }
 

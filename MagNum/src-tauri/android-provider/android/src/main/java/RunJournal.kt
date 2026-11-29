@@ -19,7 +19,10 @@ internal class RunJournal(context: Context) {
     }
 
     private fun read(file: File): JSONObject? = try {
-        JSONObject(AtomicFile(file).readFully().toString(Charsets.UTF_8))
+        JSONObject(AtomicFile(file).readFully().toString(Charsets.UTF_8)).also {
+            require(it.getString("runId") == file.name && it.getInt("version") == 1 &&
+                it.getInt("revision") > 0) { "Invalid Android run checkpoint." }
+        }
     } catch (_: java.io.FileNotFoundException) {
         null
     }
@@ -27,7 +30,15 @@ internal class RunJournal(context: Context) {
     fun perform(args: JSONObject): JSObject {
         val files = entries()
         val action = args.getString("action")
-        if (action == "list") return JSObject().put("records", JSONArray(files.mapNotNull(::read)))
+        if (action == "list") {
+            val after = args.optString("after")
+            val page = files.filter { it.name > after }.sortedBy { it.name }.take(2)
+            val first = page.firstOrNull()
+            val record = first?.let { runCatching { read(it) } }
+            return JSObject().put("records", JSONArray(listOfNotNull(record?.getOrNull())))
+                .put("next", if (page.size > 1) first?.name else null)
+                .put("unreadable", if (record?.isFailure == true) first?.name else null)
+        }
         val runId = args.getString("runId")
         require(id.matches(runId)) { "Invalid Android journal run." }
         val file = File(directory, runId)

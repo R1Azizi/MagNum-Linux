@@ -6,6 +6,7 @@ import type {
 } from '../types';
 import type { AndroidTool } from './androidAgent';
 import { LocalRunActivity } from './localRunActivity';
+import type { Cursor } from './androidChatHistory';
 import { translations, type Language } from '../i18n/translations';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { embeddedBrowser } from '../utils/embeddedBrowser';
@@ -128,8 +129,11 @@ const lastErrorRef = useRef<{ text: string; ts: number }>({ text: '', ts: 0 });
   const desktopProtocol = useRef(false);
   const activityProtocol = useRef(false);
   const localActivity = useRef<LocalRunActivity | null>(null);
-  localActivity.current ??= new LocalRunActivity();
-  const [inspectorCapabilities, setInspectorCapabilities] = useState<InspectionCapabilities>({ runActivity: false, gitChanges: false });
+  localActivity.current ??= new LocalRunActivity(isAndroid);
+  const [inspectorCapabilities, setInspectorCapabilities] = useState<InspectionCapabilities>({ runActivity: isAndroid, gitChanges: false });
+  const androidOlder = useRef<Cursor | undefined>(undefined);
+  const [olderChats, setOlderChats] = useState<Cursor>();
+  const [androidStorageError, setAndroidStorageError] = useState('');
   const [engineConnected, setEngineConnected] = useState(false);
   const [inspectionRevision, setInspectionRevision] = useState(0);
   const inspectorSequence = useRef(0);
@@ -292,14 +296,14 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
       };
       socket.onopen = onOpen;
       socket.onmessage = (event) => {
-        if (typeof event.data === 'string' && event.data.length > 16_000_000) {
+        if (!isAndroid && typeof event.data === 'string' && event.data.length > 16_000_000) {
           console.warn('[ws] dropped oversized payload:', event.data.length);
           return;
         }
         const data = JSON.parse(event.data);
         if (data.navigationId !== undefined && data.navigationId !== navigationId.current) return;
         if (['run_history', 'run_activity', 'workspace_changes'].includes(data.event)) {
-          inspectorReplies.current.get(data.requestId)?.(data);
+          inspectorReplies.current.get(data.requestId)?.(data.error && isAndroid ? undefined : data);
           return;
         }
         if (data.event === 'run_activity_changed') {
@@ -308,23 +312,16 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
         }
         if (data.runId && !['run_started', 'run_busy', 'runtime_busy'].includes(data.event) && data.runId !== activeRun.current) return;
         if (data.commandId && data.event !== 'terminal_echo' && data.event !== 'execution_state' && data.commandId !== activeCommand.current) return;
-        if (!activityProtocol.current && data.event !== 'execution_state' && data.event !== 'android_execution_state' &&
-            !(isAndroid && ['task_finished', 'task_stopped'].includes(data.event)) &&
-            localActivity.current?.receive(isAndroid ? { ...data, android: true } : data)) {
+        if (!isAndroid && !activityProtocol.current && data.event !== 'execution_state' &&
+            data.event !== 'android_execution_state' && localActivity.current?.receive(data)) {
           setInspectionRevision(value => value + 1);
         }
         const copy = translations[langRef.current];
         switch (data.event) {
           case 'android_execution_state': {
-            const { revision, run, review, status, notice, completion, recovered, openReview } = data as AndroidExecutionState;
+            const { revision, run, review, status, notice, storageError, openReview } = data as AndroidExecutionState;
             if (!isAndroid || revision < androidRevision) break;
             androidRevision = revision;
-            if (run && localActivity.current?.reconcileAndroid(run, review, status)) {
-              setInspectionRevision(value => value + 1);
-            }
-            for (const item of [...(recovered ?? []), ...(completion ? [completion] : [])]) {
-              if (localActivity.current?.completeAndroid(item)) setInspectionRevision(value => value + 1);
-            }
             if (!run && activeRun.current) setStreamingState(null);
             activeRun.current = run?.runId ?? null;
             setRunId(activeRun.current);
@@ -333,6 +330,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setAndroidRunWorkspace(run?.workspace ?? { path: '', name: '' });
             setAndroidReview(review);
             setAndroidReviewNotice(notice);
+            setAndroidStorageError(storageError || '');
             if (review && openReview && shownProposal !== review.proposalId) onOpenRightTab('review');
             shownProposal = review?.proposalId;
             break;
@@ -402,7 +400,12 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setProvidersStatus(p => ({ ...p, deepseek: 'disconnected' }));
             break;
           case 'sessions_list':
-            setSessions(data.sessions || []);
+            if (isAndroid) {
+              setOlderChats(data.next);
+              setSessions(previous => data.androidAppend
+                ? [...new Map([...previous, ...(data.sessions || [])].map(item => [item.id, item])).values()]
+                : data.sessions || []);
+            } else setSessions(data.sessions || []);
             if (data.runId && data.currentSessionId) {
               setCurrentSessionId(data.currentSessionId);
               currentSessionIdRef.current = data.currentSessionId;
@@ -465,6 +468,10 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             removeOptimisticPrompt(data.requestId);
             break;
           case 'session_loaded':
+            if (isAndroid) {
+              setStreamingState(null);
+              androidOlder.current = data.next;
+            }
             currentSessionIdRef.current = data.session?.id || null;
             if (!isAndroid) setAccess({ status: desktopProtocol.current ? 'checking' : 'ready', detail: '' });
             if (!isAndroid && data.session?.id && data.session.provider) {
@@ -569,6 +576,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             break;
           }
           case 'agent_streaming':
+            if (isAndroid && data.sessionId !== currentSessionIdRef.current) break;
             streamingTextRef.current = typeof data.text === 'string' ? data.text : '';
             setStreamingState({
               text: typeof data.text === 'string' ? data.text : '',
@@ -579,6 +587,19 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             break;
           case 'agent_streaming_end':
             setStreamingState(null);
+            break;
+          case 'android_message_upsert': {
+            if (!isAndroid || data.sessionId !== currentSessionIdRef.current) break;
+            const [message] = resolveAtts([data.message]);
+            setMessages(previous => {
+              const index = previous.findIndex(item => item.id === message.id);
+              if (index < 0) return [...previous, message];
+              return previous.map((item, i) => i === index ? message : item);
+            });
+            break;
+          }
+          case 'android_history_page_error':
+            setIsLoadingOlder(false);
             break;
           case 'agent_message':
             
@@ -779,6 +800,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
           case 'older_messages_loaded':
             if (data.session?.id !== currentSessionIdRef.current) break;
             setIsLoadingOlder(false);
+            if (isAndroid) androidOlder.current = data.next;
             setMessages(prev => {
               const older = resolveAtts(Array.isArray(data.session?.messages) ? data.session.messages : []);
               const existing = new Set(prev.map(m => m.id));
@@ -993,7 +1015,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     return () => clearInterval(timer);
   }, [expiry]);
   const cooldownMinutes = Math.max(0, Math.ceil((expiry - cooldownClock) / 60_000));
-  const sendBlocked = !engineConnected || accessStatus !== 'ready' || Boolean(cooldownMinutes) || captchaRequired !== null
+  const sendBlocked = Boolean(androidStorageError) || !engineConnected || accessStatus !== 'ready' || Boolean(cooldownMinutes) || captchaRequired !== null
     || (isAndroid && androidWorkspaceStatus.busy);
   const accessLabel = accessLabels[accessStatus as keyof typeof accessLabels];
   const copy = translations[lang];
@@ -1062,7 +1084,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
       setAgentStatus(isFa ? 'ارتباط قطع شد — در حال اتصال مجدد...' : 'Engine disconnected — reconnecting...');
       return;
     }
-    const userMsgId = Math.random().toString(36).substring(2, 9);
+    const userMsgId = isAndroid ? crypto.randomUUID() : Math.random().toString(36).substring(2, 9);
     setMessages(prev => [...prev, {
       id: userMsgId,
       role: 'user',
@@ -1099,7 +1121,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
   const loadOlderMessages = useCallback(() => {
     if (!currentSessionId || isLoadingOlder || !hasMoreMessages) return;
     setIsLoadingOlder(true);
-    sendAction('load_older_messages', { navigationId: navigationId.current, sessionId: currentSessionId, limit: 30, offset: messages.length });
+    sendAction('load_older_messages', { navigationId: navigationId.current, sessionId: currentSessionId,
+      ...(isAndroid ? { before: androidOlder.current } : { limit: 30, offset: messages.length }) });
   }, [currentSessionId, isLoadingOlder, hasMoreMessages, messages.length, sendAction]);
 
   const requestMessageEdits = useCallback((messageId: number) => sendAction('get_message_edits', { messageId }), [sendAction]);
@@ -1157,7 +1180,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     currentSessionId,
     pendingPatches,
     pendingCommand,
-    androidReview, androidReviewNotice,
+    androidReview, androidReviewNotice, androidStorageError,
+    loadOlderChats: olderChats ? () => sendAction('load_older_sessions', { before: olderChats }) : undefined,
     setPendingCommand,
     editDetails,
     terminalLogs,

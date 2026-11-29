@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const test = require('node:test');
+const installAndroidHistory = require('./android-history-fixture.cjs');
 const { chromium } = require('../src-tauri/resources/backend/node_modules/playwright');
 
 const providerIdentity = { viewId: 'view', documentId: 'document' };
@@ -16,7 +17,10 @@ function journalFixture() {
   const records = new Map();
   return request => {
     const record = records.get(request.runId);
-    if (request.action === 'list') return { records: [...records.values()] };
+    if (request.action === 'list') {
+      const keys = [...records.keys()].sort().filter(key => key > (request.after || ''));
+      return { records: keys.length ? [records.get(keys[0])] : [], next: keys.length > 1 ? keys[0] : undefined };
+    }
     assert.equal(record?.revision || 0, request.previousRevision);
     if (request.action === 'put') records.set(request.runId, structuredClone(request.record));
     else if (request.action === 'remove') records.delete(request.runId);
@@ -184,6 +188,7 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
         assert.equal(command, 'plugin:android-provider|provider');
         operations.push(request.operation);
         switch (request.operation) {
+          case 'history': return window.androidHistory(request);
           case 'journal': return journal(request);
           case 'navigate':
             location = request.path;
@@ -239,6 +244,7 @@ test('Android chat restores sign-in flow and keeps a reviewed agent run in its o
     }
   };
 
+  installAndroidHistory();
   const { AndroidProviderTransport } = await import('../src/hooks/androidProviderTransport.ts');
   const { setTimeout: wait } = require('node:timers/promises');
   const open = () => {
@@ -353,6 +359,7 @@ test('Android approval identities, resync, expiry, cancellation and cleanup are 
     invoke: async (channel, { request }) => {
       if (channel === 'plugin:android-provider|provider') {
         switch (request.operation) {
+          case 'history': return window.androidHistory(request);
           case 'journal': return journal(request);
           case 'navigate': currentPath = request.path; return;
           case 'status': return providerState('ready', currentPath);
@@ -389,6 +396,7 @@ test('Android approval identities, resync, expiry, cancellation and cleanup are 
     }
   } };
   const { AndroidProviderTransport } = await import('../src/hooks/androidProviderTransport.ts');
+  installAndroidHistory();
   const owner = new AndroidProviderTransport();
   t.after(() => {
     owner.close();
@@ -626,7 +634,7 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
   const fixture = (mode, quota = false) => {
     const saved = new Map([
       ['magnum_last_chat_deepseek', sessionId], ['magnum_android_workspace', folder],
-      [storeKey, JSON.stringify([{ id: sessionId, title: 'Original', path, provider: 'deepseek', messages: [] }])]
+      [storeKey, JSON.stringify([{ id: sessionId, title: 'Original', updatedAt: new Date().toISOString(), path, provider: 'deepseek', messages: [] }])]
     ]);
     Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
       getItem: key => saved.get(key) ?? null,
@@ -692,6 +700,7 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
         calls.push(request);
         if (channel.endsWith('|android_agent')) return agent(request);
         switch (request.operation) {
+          case 'history': return window.androidHistory(request);
           case 'journal':
             if (mode === 'journal-failed' && request.action === 'put' && request.record.effect?.outcome === 'unknown') {
               throw new Error('Failed to commit before dispatch');
@@ -721,6 +730,7 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
         }
       }
     } };
+    installAndroidHistory();
     const sockets = [];
     const open = () => {
       const socket = new AndroidProviderTransport(), events = [];
@@ -792,7 +802,7 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
     }
     if (mode === 'oversize') {
       assert.match(finish.message, /65,000-character send limit/);
-      const message = client.find('session_loaded').session.messages.find(item => item.id === 'request');
+      const message = client.events.findLast(event => event.event === 'android_message_upsert' && event.message.id === 'request').message;
       const cursor = message.androidContinuation.result.files[0];
       assert.deepEqual(cursor, { file: 'wide.txt', stop: 'outputLimit', nextLine: 8, nextColumn: 24 });
     }
@@ -821,11 +831,13 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
     }
     assert.equal(count(env, 'submit'), mode === 'late-begin' ? 0 : 1);
     const reloaded = env.open();
-    await until(() => reloaded.find('android_execution_state')?.recovered?.some(item => item.runId === original.runId));
+    reloaded.socket.onopen = () => reloaded.send({ action: 'restore_android_view' });
+    await until(() => reloaded.find('android_execution_state')?.cleanupPending && reloaded.find('session_loaded')?.session?.messages
+      .some(message => message.id === `android-run-${original.runId}`));
     assert.match(reloaded.find('android_provider_status').detail, /waiting.*settle/i);
     assert.equal(env.status().phase, 'settling');
     if (mode === 'cold-owner') {
-      assert.match(reloaded.find('android_execution_state').recovered[0].message, /could not confirm create_file/);
+      assert.match(reloaded.find('session_loaded').session.messages.find(message => message.id === `android-run-${original.runId}`).text, /could not confirm create_file/);
     }
     const admits = count(env, 'begin');
     reloaded.run();
@@ -858,6 +870,7 @@ test('Android preview IPC coalesces slow reads and scopes replies to the selecte
     transformCallback: () => 1,
     invoke: async (channel, { request }) => {
       if (!channel.endsWith('|android_agent')) {
+        if (request.operation === 'history') return window.androidHistory(request);
         return request.operation === 'journal' ? { records: [] } : { state: 'missing' };
       }
       switch (request.action) {
@@ -874,6 +887,7 @@ test('Android preview IPC coalesces slow reads and scopes replies to the selecte
       }
     }
   } };
+  installAndroidHistory();
   const socket = new AndroidProviderTransport();
   socket.onmessage = event => events.push(JSON.parse(event.data));
   t.after(() => {

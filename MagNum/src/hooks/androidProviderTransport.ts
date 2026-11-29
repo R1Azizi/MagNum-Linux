@@ -2,14 +2,18 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   AndroidPreviewRange, AndroidPreviewWindow, AndroidEffectOutcome, AndroidExecutionState, AndroidReview, AndroidReviewDecision, AndroidReviewTarget,
   AndroidRunCheckpoint, AndroidRunCompletion, AndroidRunIdentity, AndroidTurnBinding,
-  ChatMessage, EditDetail, FileNode, SessionSnapshot
+  ChatMessage, EditDetail, FileNode, RunActivity, SessionSnapshot
 } from '../types';
 import { androidAgent, agentPrompt, editDetail, errorMessage, parseDecision, proposedEdits } from './androidAgent.ts';
 import type { AndroidTool, Decision, Edit } from './androidAgent.ts';
 
+import { AndroidChatHistory, activityEventPage, activityRows, historyRow, mergeHistoryPage, storageNotice } from './androidChatHistory.ts';
+import type { AndroidSession, Cursor, HistoryRow, HistoryRun } from './androidChatHistory.ts';
+import { LocalRunActivity } from './localRunActivity.ts';
+
 export type ChatTransport = Pick<WebSocket, 'readyState' | 'send' | 'close' | 'onopen' | 'onmessage' | 'onclose'>;
 
-type Session = SessionSnapshot & { path?: string; systemPromptSent?: boolean; editDetails?: EditDetail[] };
+type Session = AndroidSession;
 type ProviderDocument = Omit<AndroidTurnBinding, 'turnId'>;
 type BrowserState = Partial<AndroidTurnBinding> & {
   state: string; detail?: string; busy?: boolean; text?: string; code?: string; rawText?: string;
@@ -33,6 +37,8 @@ type Action = {
   runId?: string;
   proposalId?: string;
   editIds?: number[];
+  before?: Cursor | number;
+  activityRunId?: string;
   autoApplyPatch?: boolean;
   autoApproveCommand?: boolean;
 };
@@ -53,7 +59,13 @@ type Run = {
   ioDeadline?: number;
   abort: AbortController;
   stopRequested: boolean;
+  finalizing?: boolean;
   checkpoint: AndroidRunCheckpoint;
+  journalWrite: Promise<void>;
+  messages: ChatMessage[];
+  edits: EditDetail[];
+  partial?: string;
+  saved: { messages: number; edits: number; events: number };
   turn?: AndroidTurnBinding;
   conversation: ProviderDocument;
   providerPending: boolean;
@@ -66,6 +78,16 @@ type Run = {
     timer: ReturnType<typeof setTimeout>;
     resolve: (outcome: AndroidReviewDecision) => void;
   };
+};
+
+type PendingHistory = {
+  session: Session;
+  prompt: ChatMessage;
+  notice: ChatMessage;
+  completion: AndroidRunCompletion;
+  messages?: ChatMessage[];
+  edits?: EditDetail[];
+  activity?: RunActivity;
 };
 
 type ToolResult = {
@@ -85,7 +107,6 @@ You are MagNum, a practical software engineering assistant. Follow the user's re
 
 This conversation runs in MagNum for Android. Work from the code and context the user shares. Ask for the specific missing snippet or error when it is needed. Explain how to run checks without claiming to have opened local files, changed a workspace, or executed commands. Return the answer in ordinary Markdown.`;
 
-const storageKey = 'magnum_android_deepseek_sessions_v1';
 const workspaceKey = 'magnum_android_workspace';
 const lastChatKey = 'magnum_last_chat_deepseek';
 const reviewOwnerKey = 'magnum_android_pending_review_owner';
@@ -138,15 +159,6 @@ function continuationMetadata(value: unknown): unknown {
 const journal = <T>(action: string, fields: Record<string, unknown> = {}) =>
   within(page<T>('journal', { action, ...fields }), Date.now() + providerTimeout);
 
-function readSessions(): Session[] {
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
-    return Array.isArray(saved) ? saved : [];
-  } catch {
-    return [];
-  }
-}
-
 function timestamp(ts: number) {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
@@ -157,11 +169,19 @@ export class AndroidProviderTransport implements ChatTransport {
   onmessage: ((event: MessageEvent<string>) => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
 
-  private sessions = readSessions();
-  private current = this.sessions.find(session => session.id === localStorage.getItem(lastChatKey));
+  private history = new AndroidChatHistory();
+  private historyLoad?: Promise<boolean>;
+  private storageError = '';
+  private selectedId = localStorage.getItem(lastChatKey) || undefined;
+  private current?: Session;
+  private catalogVersion = 0;
+  private catalogNext?: Cursor;
+  private contentVersion = 0;
+  private activity = new LocalRunActivity(true);
+  private unsettled = new Map<string, PendingHistory>();
   private timer?: ReturnType<typeof setTimeout>;
   private viewVersion = 0;
-  private navigationId?: number;
+  private navigationId = 0;
   private access = '';
   private statusDetail = '';
   private statusKey = '';
@@ -187,7 +207,6 @@ export class AndroidProviderTransport implements ChatTransport {
   private recoveryStarted = Date.now();
   private cleanupNotice = '';
   private cleanup?: { ownerId: string; runId: string };
-  private recovered: AndroidRunCompletion[] = [];
   private ownerId = crypto.randomUUID();
   private readyDocument?: ProviderDocument;
 
@@ -196,6 +215,7 @@ export class AndroidProviderTransport implements ChatTransport {
       if (this.readyState === WebSocket.CLOSED) return;
       this.readyState = WebSocket.OPEN;
       this.onopen?.(new Event('open'));
+      void this.loadHistory();
       void this.recover();
       void this.restoreWorkspace();
     });
@@ -209,30 +229,60 @@ export class AndroidProviderTransport implements ChatTransport {
   }
 
   private emit(event: string, fields: Record<string, unknown> = {}) {
+    if (this.activity.receive({ event, ...fields, android: true })) this.emit('run_activity_changed');
     if (this.readyState !== WebSocket.OPEN) return;
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ event, ...fields }) }));
+  }
+
+  private loadHistory() {
+    return this.historyLoad ??= this.history.open().then(() => true, error => {
+      this.failStorage(error);
+      return false;
+    });
+  }
+
+  private failStorage(error: unknown) {
+    this.storageError = storageNotice(error);
+    this.publishState();
   }
 
   private async recover() {
     if (!this.recovering || this.recoveringNow || this.readyState !== WebSocket.OPEN) return;
     this.recoveringNow = true;
     clearTimeout(this.recoveryTimer);
+    let retry = false;
     try {
+      const available = await this.loadHistory();
       let status = await this.native('status');
-      const snapshot = await journal<{ records: AndroidRunCheckpoint[] }>('list');
-      if (this.readyState !== WebSocket.OPEN) return;
-      // Live cleanup may only revisit its own key. Cold recovery may discover abandoned keys.
-      const records = this.cleanup ? snapshot.records.filter(record => record.runId === this.cleanup?.runId &&
-        record.ownerId === this.cleanup?.ownerId) : snapshot.records;
-      const interrupted = records.find(record => record.runId === status.runId && record.ownerId === status.ownerId);
+      let after: string | undefined;
+      let journalFault = false;
+      let historyChanged = false;
+      do {
+        const snapshot: { records: AndroidRunCheckpoint[]; next?: string; unreadable?: string } = await journal('list', { after });
+        if (this.readyState !== WebSocket.OPEN) return;
+        after = snapshot.next || undefined;
+        if (snapshot.unreadable) {
+          journalFault = true;
+          this.failStorage(new Error('An Android run checkpoint could not be read. It remains on the device.'));
+        }
+        for (const record of snapshot.records) {
+          if (!this.validCheckpoint(record)) {
+            journalFault = true;
+            this.failStorage(new Error('An Android run checkpoint could not be validated. It remains on the device.'));
+            continue;
+          }
+          if (this.cleanup && (record.runId !== this.cleanup.runId || record.ownerId !== this.cleanup.ownerId)) continue;
+          // End only the retired key. Recovery never clicks the provider or applies a tool.
+          status = await this.native('end', { ownerId: record.ownerId, runId: record.runId });
+          const changed = await this.recoverRecord(record, available, status.phase === 'released' ||
+            status.runId !== record.runId || status.ownerId !== record.ownerId);
+          historyChanged ||= Boolean(changed);
+        }
+      } while (after);
+      if (this.cleanup && status.runId === this.cleanup.runId && status.ownerId === this.cleanup.ownerId) {
+        status = await this.native('end', this.cleanup);
+      }
       const legacy = this.cleanup ? null : localStorage.getItem(reviewOwnerKey);
-      if (!this.cleanup && interrupted?.providerPending && interrupted.turn && status.phase === 'active') {
-        await this.stopProvider(interrupted, interrupted.turn);
-      }
-      for (const record of records) {
-        status = await this.native('end', { ownerId: record.ownerId, runId: record.runId });
-      }
-      if (this.cleanup && records.length === 0) status = await this.native('end', this.cleanup);
       if (legacy && status.runId === legacy && status.ownerId) {
         status = await this.native('end', { runId: legacy, ownerId: status.ownerId });
       }
@@ -240,89 +290,157 @@ export class AndroidProviderTransport implements ChatTransport {
         this.notice ||= lostOwnerMessage;
         localStorage.removeItem(reviewOwnerKey);
       }
-      let changed = false;
-      for (const record of records.sort((a, b) => a.startedAt - b.startedAt)) {
-        let completion = record.completion;
-        if (!completion) {
-          completion = this.recovered.find(item => item.runId === record.runId) ?? {
-            runId: record.runId, sessionId: record.sessionId, workspace: record.workspace, requestId: record.requestId,
-            promptStatus: record.promptStatus, outcome: 'interrupted', stop: 'none',
-            message: this.recoveryMessage(record)
-          };
-        }
-        if (!this.recovered.some(item => item.runId === record.runId)) {
-          this.recovered.push(completion);
-          this.materialize(record, completion.message);
-          if (record.reviewPending) this.notice ||= completion.message || '';
-          changed = true;
-        }
-      }
-      if (changed) {
-        if (!this.current) this.current = this.sessions.find(session => session.id === localStorage.getItem(lastChatKey));
-        this.restoreView();
+      if (historyChanged) {
+        ++this.contentVersion;
+        this.emit('run_activity_changed');
+        if (status.phase !== 'released') void this.showSession(this.viewVersion);
       }
       if (status.phase !== 'released') throw new Error('Native run retained');
-      if (records.length && this.save()) {
-        for (const record of records) {
-          await journal('remove', { runId: record.runId, previousRevision: record.revision }).catch(() => {});
-        }
-      }
-      if (this.readyState !== WebSocket.OPEN) return;
-      this.recovering = false;
-      this.cleanupNotice = '';
       this.cleanup = undefined;
+      this.cleanupNotice = '';
+      this.recovering = journalFault || !available || this.unsettled.size > 0;
+      if (!this.recovering) {
+        this.storageError = '';
+        void this.open(this.selectedId, this.navigationId, false);
+      } else {
+        this.report('busy');
+      }
       this.publishState();
-      void this.open(this.current, this.navigationId);
+      void this.list();
     } catch {
       if (this.readyState !== WebSocket.OPEN) return;
+      retry = true;
       this.cleanupNotice = Date.now() - this.recoveryStarted < 12_000
         ? 'Android is waiting for the previous run to settle. Sending is paused.'
         : 'Android still cannot confirm cleanup. Wait, or force-stop MagNum in Android Settings and reopen it. Check DeepSeek and the original folder before retrying.';
       this.report('busy', this.cleanupNotice);
       this.publishState();
-      this.recoveryTimer = setTimeout(() => void this.recover(), 2_000);
     } finally {
       this.recoveringNow = false;
+      if (retry && this.readyState === WebSocket.OPEN) this.recoveryTimer = setTimeout(() => void this.recover(), 2_000);
     }
+  }
+
+  private validCheckpoint(record: AndroidRunCheckpoint) {
+    return record?.version === 1 && Number.isSafeInteger(record.revision) && record.revision > 0 &&
+      [record.runId, record.ownerId, record.sessionId, record.requestId].every(id => typeof id === 'string' && id.length > 0) &&
+      typeof record.prompt === 'string' && Number.isSafeInteger(record.startedAt) &&
+      Math.abs(record.startedAt) <= 8.64e15 && typeof record.workspace?.path === 'string' &&
+      typeof record.workspace.name === 'string' && ['unsubmitted', 'unknown', 'observed'].includes(record.promptStatus) &&
+      (!record.completion || (record.completion.runId === record.runId && record.completion.sessionId === record.sessionId));
+  }
+
+  private async hasReceipt(record: AndroidRunCheckpoint) {
+    const receipt = await this.history.record<{ sessionId: string; requestId: string; revision: number }>('receipt', '', record.runId);
+    if (receipt && (receipt.sessionId !== record.sessionId || receipt.requestId !== record.requestId ||
+        receipt.revision !== record.revision)) throw new Error('The Android history receipt does not match its run checkpoint.');
+    return Boolean(receipt);
+  }
+
+  private async recoverRecord(record: AndroidRunCheckpoint, available: boolean, released: boolean) {
+    const previous = this.unsettled.get(record.runId);
+    const completion: AndroidRunCompletion = { ...(previous?.completion ?? record.completion ?? {
+      runId: record.runId, sessionId: record.sessionId, workspace: record.workspace, requestId: record.requestId,
+      promptStatus: record.promptStatus, outcome: 'interrupted', stop: record.stopRequested ? 'requested' : 'none',
+      message: this.recoveryMessage(record)
+    }), requestId: record.requestId, promptStatus: record.promptStatus };
+    if (record.reviewPending && record.sessionId === this.selectedId) this.notice ||= completion.message || '';
+    try {
+      if (!available) throw new Error('The run could not be written to Android history.');
+      const alreadyCommitted = await this.hasReceipt(record);
+      if (!alreadyCommitted) {
+        await this.history.commit(`progress-${record.runId}`);
+        if (!await this.history.commit(record.runId)) {
+          if (completion.outcome === 'completed' && !previous?.messages?.length) {
+            completion.outcome = 'interrupted';
+            completion.message = 'Android interrupted this run before its reply and Activity were saved. Check the original DeepSeek conversation.';
+          }
+          const session = await this.resolveSession(record);
+          await this.commitTerminal(record, session, completion, previous?.messages ?? [], previous?.edits, previous?.activity);
+        }
+      }
+      if (!await this.hasReceipt(record)) throw new Error('Android history could not confirm the run receipt.');
+      this.unsettled.delete(record.runId);
+      this.discardStaging(record.runId);
+      if (released) {
+        await journal('remove', { runId: record.runId, previousRevision: record.revision }).catch(() => {});
+      }
+      return !alreadyCommitted || Boolean(previous);
+    } catch (error) {
+      const session = previous?.session ?? this.sessionFor(record);
+      const message = [completion.message, 'The run reply and Activity could not be confirmed in storage. Retry storage or check the original DeepSeek conversation.'].filter(Boolean).join(' ');
+      this.unsettled.set(record.runId, { session, prompt: this.promptFor(record), notice: this.interruption(record, message),
+        completion, messages: previous?.messages, edits: previous?.edits, activity: previous?.activity });
+      this.emit('run_activity_changed');
+      if (this.selectedId === record.sessionId) this.emitUnsettled(record.sessionId);
+      if (available) this.failStorage(error);
+    }
+  }
+
+  private discardStaging(runId: string) {
+    for (const batch of [runId, `progress-${runId}`]) void this.history.discard(batch).catch(() => {});
   }
 
   private native(action: string, key?: { ownerId: string; runId: string }) {
     return within(androidAgent<NativeStatus>(action, key), Date.now() + providerTimeout);
   }
 
-  private async write(run: Run, update: Partial<AndroidRunCheckpoint> = {}) {
-    const previousRevision = run.checkpoint.revision;
-    const record = { ...run.checkpoint, ...update, revision: previousRevision + 1 };
-    await journal('put', { runId: run.id, previousRevision, record });
-    run.checkpoint = record;
+  private write(run: Run, update: Partial<AndroidRunCheckpoint> = {}) {
+    const next = run.journalWrite.then(async () => {
+      const previousRevision = run.checkpoint.revision;
+      const record = { ...run.checkpoint, ...update, revision: previousRevision + 1 };
+      await journal('put', { runId: run.id, previousRevision, record });
+      run.checkpoint = record;
+    });
+    run.journalWrite = next;
+    return next;
   }
 
-  private materialize(record: AndroidRunCheckpoint, notice?: string) {
-    let session = this.sessions.find(item => item.id === record.sessionId);
-    if (!session) {
-      session = { id: record.sessionId, title: record.prompt.slice(0, 70), updatedAt: new Date(record.startedAt).toISOString(),
-        provider: 'deepseek', messages: [] };
-      this.sessions.unshift(session);
-    }
-    session.path ||= record.conversationPath;
-    if (record.promptStatus === 'observed') {
-      session.systemPromptSent = true;
-      session.workspacePath = record.workspace.path || undefined;
-    }
-    let prompt = session.messages.find(item => item.id === record.requestId);
-    if (!prompt) {
-      prompt = { id: record.requestId, role: 'user', text: record.prompt, ts: record.startedAt, timestamp: timestamp(record.startedAt) };
-      session.messages.push(prompt);
-    }
-    prompt.androidSubmission = record.promptStatus;
-    if (record.continuation) prompt.androidContinuation = record.continuation;
+  private sessionFor(record: AndroidRunCheckpoint, existing?: Session): Session {
+    const session = existing ?? { id: record.sessionId, title: record.prompt.slice(0, 70),
+      updatedAt: new Date(record.startedAt).toISOString(), provider: 'deepseek' };
+    return { ...session, path: session.path || record.conversationPath,
+      ...(record.promptStatus === 'observed' ? { systemPromptSent: true, workspacePath: record.workspace.path || undefined } : {}) };
+  }
+
+  private async resolveSession(record: AndroidRunCheckpoint) {
+    return this.sessionFor(record, await this.history.session(record.sessionId));
+  }
+
+  private promptFor(record: AndroidRunCheckpoint, saved?: ChatMessage): ChatMessage {
+    return { ...(saved ?? { id: record.requestId, role: 'user', text: record.prompt, ts: record.startedAt,
+      timestamp: timestamp(record.startedAt) }), androidSubmission: record.promptStatus,
+      androidContinuation: record.continuation ?? saved?.androidContinuation, androidEffect: record.effect };
+  }
+
+  private interruption(record: AndroidRunCheckpoint, text: string): ChatMessage {
+    return { id: `android-run-${record.runId}`, role: 'agent', text, isError: true,
+      ts: record.startedAt, androidEffect: record.effect };
+  }
+
+  private async commitTerminal(record: AndroidRunCheckpoint, session: Session, completion: AndroidRunCompletion,
+                               messages: ChatMessage[], edits: EditDetail[] = [], active?: RunActivity) {
+    const savedPrompt = await this.history.record<ChatMessage>('message', session.id, record.requestId);
+    const savedActivity = await this.history.record<HistoryRun>('run', session.id, record.runId);
+    const summary: HistoryRun = { ...savedActivity, runId: record.runId, sessionId: session.id,
+      provider: 'deepseek', workspace: record.workspace.path, startedAt: savedActivity?.startedAt ?? record.startedAt,
+      endedAt: savedActivity?.endedAt ?? Date.now(), step: completion.message ?? '',
+      outcome: completion.outcome, androidCompletion: completion, androidEffect: record.effect };
+    const notice = completion.message ? this.interruption(record, completion.message) : undefined;
     if (notice) {
-      const id = `android-run-${record.runId}`;
-      const previous = session.messages.find(message => message.id === id);
-      if (previous) previous.text = notice;
-      else session.messages.push({ id, role: 'agent', text: notice, isError: true, ts: Date.now() });
+      const saved = await this.history.record<ChatMessage>('message', session.id, notice.id);
+      if (saved?.ts !== undefined) notice.ts = saved.ts;
     }
-    return session;
+    const rows = this.chatRows(session, this.promptFor(record, savedPrompt), notice ? [...messages, notice] : messages, edits);
+    rows.push(...activityRows(summary, active?.events ?? []),
+      historyRow('receipt', '', record.runId, { sessionId: session.id, requestId: record.requestId, revision: record.revision }));
+    await this.history.write(record.runId, rows);
+  }
+
+  private chatRows(session: Session, prompt: ChatMessage, messages: ChatMessage[], edits: EditDetail[]): HistoryRow[] {
+    return [historyRow('session', '', session.id, session, Date.parse(session.updatedAt) || 0),
+      ...[prompt, ...messages].map(message => historyRow('message', session.id, message.id, message)),
+      ...edits.map(edit => historyRow('edit', session.id, edit.id, edit, edit.id))];
   }
 
   private recoveryMessage(record: AndroidRunCheckpoint) {
@@ -347,16 +465,19 @@ export class AndroidProviderTransport implements ChatTransport {
       run: this.run ? this.identity(this.run) : null,
       review: this.run?.approval?.proposal ?? null,
       status: this.run?.status ?? '',
-      notice: this.cleanupNotice || this.notice,
+      notice: this.storageError || this.cleanupNotice || this.notice,
+      storageError: this.storageError || undefined,
       cleanupPending: this.recovering,
       completion: this.completion,
-      recovered: this.recovered,
       openReview
     };
     this.emit('android_execution_state', state);
   }
 
   private publishState(openReview = false) {
+    if (this.run && this.activity.reconcileAndroid(this.identity(this.run), this.run.approval?.proposal ?? null, this.run.status)) {
+      this.emit('run_activity_changed');
+    }
     ++this.revision;
     this.sendState(openReview);
   }
@@ -367,8 +488,8 @@ export class AndroidProviderTransport implements ChatTransport {
   }
 
   private restoreView() {
-    this.emit('session_loaded', { session: this.current });
-    this.list();
+    void this.showSession(this.viewVersion);
+    void this.list();
     this.emit('android_provider_status', { status: this.access || 'checking', detail: this.statusDetail });
     this.publishWorkspace();
     this.emit('android_workspace_status', { busy: this.workspaceBusy });
@@ -376,41 +497,101 @@ export class AndroidProviderTransport implements ChatTransport {
     this.sendState();
   }
 
-  private list(deletedSessionId?: string) {
-    this.emit('sessions_list', {
-      sessions: this.sessions.map(({ id, title, provider, updatedAt }) => ({ id, title, provider, updatedAt })),
-      deletedSessionId, currentSessionId: this.current?.id
-    });
-  }
-
-  private save() {
-    let stored = false;
+  private async list(before?: Cursor, deletedSessionId?: string) {
+    if (before && (!this.catalogNext || before[0] !== this.catalogNext[0] || before[1] !== this.catalogNext[1])) return;
+    const version = before ? this.catalogVersion : ++this.catalogVersion;
+    if (!before) this.catalogNext = undefined;
     try {
-      localStorage.setItem(storageKey, JSON.stringify(this.sessions));
-      stored = true;
-      this.remember();
-    } catch {
-      this.emit('error', { message: 'Android could not save chat history. Free up app storage to keep this chat after reopening.' });
+      await this.loadHistory();
+      const page = await this.history.sessions(before);
+      if (version !== this.catalogVersion) return;
+      const pending = [...this.unsettled.values()].map(item => item.session);
+      if (this.run && this.current?.id === this.run.sessionId) pending.unshift(this.current);
+      const result = mergeHistoryPage(page, pending, session => [Date.parse(session.updatedAt) || 0, session.id], before);
+      this.catalogNext = result.next;
+      this.emit('sessions_list', {
+        sessions: result.items.map(({ id, title, provider, updatedAt }) => ({ id, title, provider, updatedAt })),
+        deletedSessionId, currentSessionId: this.selectedId, androidAppend: Boolean(before), next: result.next
+      });
+    } catch (error) {
+      if (version === this.catalogVersion) this.failStorage(error);
     }
-    this.list();
-    return stored;
   }
 
   private remember() {
-    if (this.current) localStorage.setItem(lastChatKey, this.current.id);
-    else localStorage.removeItem(lastChatKey);
+    try {
+      if (this.selectedId) localStorage.setItem(lastChatKey, this.selectedId);
+      else localStorage.removeItem(lastChatKey);
+    } catch (error) {
+      this.failStorage(error);
+    }
   }
 
-  private async open(session?: Session, navigationId?: number) {
+  private emitMessage(sessionId: string, message: ChatMessage) {
+    if (this.selectedId === sessionId) this.emit('android_message_upsert', { sessionId, message, navigationId: this.navigationId });
+  }
+
+  private emitUnsettled(sessionId: string) {
+    for (const item of this.unsettled.values()) {
+      if (item.session.id !== sessionId) continue;
+      this.emitMessage(sessionId, item.prompt);
+      for (const message of item.messages ?? []) this.emitMessage(sessionId, message);
+      this.emitMessage(sessionId, item.notice);
+    }
+  }
+
+  private emitPartial() {
+    const run = this.run;
+    if (run?.partial && this.selectedId === run.sessionId) {
+      this.emit('agent_streaming', { runId: run.id, sessionId: run.sessionId, navigationId: this.navigationId, text: run.partial });
+    }
+  }
+
+  private async showSession(version: number, before?: Cursor): Promise<void> {
+    const id = this.selectedId;
+    const revision = this.contentVersion;
+    const navigationId = this.navigationId;
+    try {
+      await this.loadHistory();
+      const session = id ? await this.history.session(id) ?? this.current ??
+        [...this.unsettled.values()].find(item => item.session.id === id)?.session : undefined;
+      const page = id && session ? await this.history.messages(id, before) : undefined;
+      if (version !== this.viewVersion || id !== this.selectedId) return;
+      if (!before && revision !== this.contentVersion) return this.showSession(version);
+      if (!before) this.current = session;
+      const snapshot: (SessionSnapshot & Pick<Session, 'path' | 'systemPromptSent'>) | undefined = session && { id: session.id, title: session.title,
+        updatedAt: session.updatedAt, workspacePath: session.workspacePath, provider: session.provider,
+        path: session.path, systemPromptSent: session.systemPromptSent,
+        messages: page?.items.reverse() ?? [], hasMore: Boolean(page?.next), totalMessageCount: page?.total };
+      // Yield the new page as a snapshot. The live stream is emitted separately and scoped to its run.
+      this.emit(before ? 'older_messages_loaded' : 'session_loaded', { session: snapshot, navigationId, next: page?.next });
+      if (!before && id) {
+        if (this.run?.sessionId === id) {
+          this.emitMessage(id, this.promptFor(this.run.checkpoint));
+          for (const message of this.run.messages.slice(this.run.saved.messages)) this.emitMessage(id, message);
+          this.emitPartial();
+        }
+        this.emitUnsettled(id);
+      }
+    } catch (error) {
+      if (version !== this.viewVersion) return;
+      this.failStorage(error);
+      this.emit('android_history_page_error', { navigationId });
+    }
+  }
+
+  private async open(id?: string, navigationId = this.navigationId, remember = true) {
     const version = ++this.viewVersion;
     clearTimeout(this.timer);
-    this.current = session;
+    if (id !== this.selectedId) this.current = undefined;
+    this.selectedId = id;
     this.navigationId = navigationId;
     this.needsRestore = false;
-    try { this.remember(); } catch { /* Session history remains readable. */ }
-    this.emit('session_loaded', { session, navigationId });
+    if (remember) this.remember();
+    await this.showSession(version);
+    if (version !== this.viewVersion || this.readyState !== WebSocket.OPEN) return;
     if (this.recovering) {
-      this.report('busy', this.cleanupNotice || 'Checking Android run cleanup…');
+      this.report('busy', this.storageError ? '' : this.cleanupNotice || 'Checking Android run cleanup…');
       return;
     }
     if (this.run) {
@@ -420,10 +601,11 @@ export class AndroidProviderTransport implements ChatTransport {
     this.report('checking');
     this.readyDocument = undefined;
     try {
-      await within(page('navigate', { path: session?.path || '/' }), Date.now() + providerTimeout);
+      await within(page('navigate', { path: this.current?.path || '/' }), Date.now() + providerTimeout);
     } catch {
-      this.report('temporary', 'The Android provider browser could not open.');
+      if (version === this.viewVersion) this.report('temporary', 'The Android provider browser could not open.');
     }
+    if (version !== this.viewVersion) return;
     this.checkDeadline = Date.now() + 20000;
     void this.check(version);
   }
@@ -592,10 +774,12 @@ export class AndroidProviderTransport implements ChatTransport {
   }
 
   private stopRun(run: Run) {
-    if (run.stopRequested || run.reviewExpired) return;
+    if (run.stopRequested || run.reviewExpired || run.finalizing) return;
     run.stopRequested = true;
     run.abort.abort(new Error('Android Stop requested.'));
     this.settleReview(run, 'stopped');
+    this.emit('stop_requested', { runId: run.id });
+    void this.write(run, { stopRequested: true }).catch(error => this.failStorage(error));
     void this.native('stop', this.key(run)).catch(() => {});
     this.runStatus(run, 'Stop requested · confirming settlement…');
     this.publishState();
@@ -663,9 +847,9 @@ export class AndroidProviderTransport implements ChatTransport {
       promptStatus: firstTurn ? 'observed' : run.checkpoint.promptStatus
     });
     run.turn = run.conversation = next;
-    this.materialize(run.checkpoint);
-    this.save();
-    if (this.current === session) this.emit('session_loaded', { session });
+    Object.assign(session, this.sessionFor(run.checkpoint, session));
+    if (this.selectedId === session.id) this.current = session;
+    this.emitMessage(session.id, this.promptFor(run.checkpoint));
   }
 
   private async submit(run: Run, session: Session, prompt: string, deepThink?: boolean, origin?: string) {
@@ -699,8 +883,7 @@ export class AndroidProviderTransport implements ChatTransport {
       const firstTurn = run.checkpoint.promptStatus !== 'observed';
       await this.write(run, { turn, providerPending: true, effect: { ...effect, outcome: 'unknown' },
         promptStatus: firstTurn ? 'unknown' : run.checkpoint.promptStatus });
-      this.materialize(run.checkpoint);
-      if (this.current === session) this.emit('session_loaded', { session });
+      this.emitMessage(session.id, this.promptFor(run.checkpoint));
       if (run.stopRequested || Date.now() >= deadline) {
         await this.write(run, { providerPending: false, effect: { ...effect, outcome: 'unsubmitted' },
           promptStatus: firstTurn ? 'unsubmitted' : run.checkpoint.promptStatus });
@@ -742,7 +925,12 @@ export class AndroidProviderTransport implements ChatTransport {
       if (result.text !== text) {
         text = result.text;
         stableSince = Date.now();
-        if (!run.workspace && this.current === session) this.emit('agent_streaming', { runId: run.id, text });
+        if (!run.workspace) {
+          // Restrict the owner-local snapshot to 64 KiB of UTF-8, without splitting a code point.
+          const bytes = new TextEncoder().encode(text.slice(0, 65_536));
+          run.partial = new TextDecoder().decode(bytes.subarray(0, 65_536), { stream: true });
+          this.emitPartial();
+        }
       }
       if (result.busy) stableSince = Date.now();
       if (Date.now() - stableSince < 3000) continue;
@@ -784,10 +972,24 @@ export class AndroidProviderTransport implements ChatTransport {
   private message(run: Run, session: Session, text: string, fields: Partial<ChatMessage> = {}) {
     const ts = Date.now();
     const reply: ChatMessage = { id: crypto.randomUUID(), role: 'agent', text, ts, timestamp: timestamp(ts), ...fields };
-    session.messages.push(reply);
+    run.messages.push(reply);
     session.updatedAt = new Date(ts).toISOString();
-    this.save();
-    this.emit('agent_message', { ...reply, runId: run.id, msgId: reply.id, sessionId: session.id });
+    return reply;
+  }
+
+  private async saveProgress(run: Run, session: Session) {
+    const active = this.activity.androidSnapshot();
+    const saved = await this.history.record<ChatMessage>('message', session.id, run.checkpoint.requestId);
+    const rows = this.chatRows(session, this.promptFor(run.checkpoint, saved), run.messages.slice(run.saved.messages), run.edits.slice(run.saved.edits));
+    const messages = run.messages.length;
+    const edits = run.edits.length;
+    const events = active?.events.length ?? 0;
+    if (active) {
+      const { events, hasEarlier: _more, ...summary } = active;
+      rows.push(...activityRows(summary, events.slice(run.saved.events)));
+    }
+    await this.history.write(`progress-${run.id}`, rows);
+    run.saved = { messages, edits, events };
   }
 
   private async review(run: Run, target: AndroidReviewTarget) {
@@ -938,7 +1140,7 @@ export class AndroidProviderTransport implements ChatTransport {
       || (action === 'create_file' && result.success ? edits : []);
     const details = applied.map(edit => editDetail(++this.nextEditId, edit, 'applied'));
     if (details.length) {
-      session.editDetails = [...(session.editDetails || []), ...details];
+      run.edits.push(...details);
       if (result.details) this.emit('patch_applied', { runId: run.id, details: result.details });
       else this.emit('file_written', { runId: run.id, file: applied[0].file });
       if (this.workspace === run.workspace) {
@@ -955,9 +1157,16 @@ export class AndroidProviderTransport implements ChatTransport {
     const note = command
       ? `Executing command: ${command} · ${result.status || 'failed'}${result.exitCode == null ? '' : ` (exit ${result.exitCode})`}`
       : result.error || result.message || label;
-    this.message(run, session, note, { action, command: command || undefined, file: edits[0]?.file,
+    const message = this.message(run, session, note, { action, command: command || undefined, file: edits[0]?.file,
       files: Array.isArray(params.files) ? params.files.filter(file => typeof file === 'string') : undefined,
       edits: details.map(({ id, file, added, deleted, status }) => ({ id, file, added, deleted, status })) });
+    this.emitMessage(session.id, message);
+    try {
+      await this.saveProgress(run, session);
+    } catch (error) {
+      this.failStorage(error);
+      throw error;
+    }
     return result;
   }
 
@@ -971,9 +1180,9 @@ export class AndroidProviderTransport implements ChatTransport {
       reject('Android provider chat accepts up to 65,000 characters of plain text.');
       return;
     }
-    if (this.workspaceBusy || this.recovering) {
-      reject(this.recovering ? this.cleanupNotice || 'Wait for Android run cleanup before sending.'
-        : 'Wait for the folder to finish opening before sending.');
+    if (this.workspaceBusy || this.recovering || this.storageError) {
+      reject(this.storageError || (this.recovering ? this.cleanupNotice || 'Wait for Android run cleanup before sending.'
+        : 'Wait for the folder to finish opening before sending.'));
       return;
     }
     const conversation = this.readyDocument;
@@ -991,6 +1200,7 @@ export class AndroidProviderTransport implements ChatTransport {
     };
     const run: Run = {
       id, workspace: this.workspace, folder: this.folder, sessionId, checkpoint, conversation,
+      journalWrite: Promise.resolve(), messages: [], edits: [], saved: { messages: 0, edits: 0, events: 0 },
       stopRequested: false, abort: new AbortController(), deadline: Date.now() + 15 * 60_000,
       providerPending: false, status: 'Preparing run…'
     };
@@ -1000,16 +1210,27 @@ export class AndroidProviderTransport implements ChatTransport {
     this.notice = '';
     this.completion = null;
     this.publishState();
-    let session = this.current;
+    const session = this.sessionFor(checkpoint, this.current);
     const viewVersion = this.viewVersion;
     let failure: string | undefined;
     let began = false;
+    let reply: ChatMessage | undefined;
     try {
       await this.write(run);
-      session = this.materialize(run.checkpoint);
-      if (this.viewVersion === viewVersion) this.current = session;
-      this.save();
-      if (this.current === session) this.emit('session_loaded', { session });
+      if (this.viewVersion === viewVersion && !this.selectedId) {
+        this.current = session;
+        this.selectedId = session.id;
+        this.remember();
+        this.emit('session_loaded', { session: { ...session, messages: [] }, navigationId: this.navigationId });
+      }
+      this.emitMessage(session.id, this.promptFor(run.checkpoint));
+      try {
+        await this.saveProgress(run, session);
+      } catch (error) {
+        this.failStorage(error);
+        throw error;
+      }
+      void this.list();
       this.assertLive(run);
       const deadline = Date.now() + 12_000;
       began = true;
@@ -1027,14 +1248,14 @@ ${prompt}`;
       let deadlineForReply = await this.submit(run, session, providerPrompt, action.deepThink);
       let retries = 0;
       for (let turn = 1; turn <= 30; turn++) {
-        const reply = await this.waitForReply(run, session, deadlineForReply);
+        const result = await this.waitForReply(run, session, deadlineForReply);
         if (!run.workspace) {
-          this.message(run, session, reply.text);
+          reply = this.message(run, session, result.text);
           return;
         }
-        const decision = parseDecision(reply.code, reply.rawText, reply.text);
+        const decision = parseDecision(result.code, result.rawText, result.text);
         if (decision?.action === 'finish' && typeof decision.params.summary === 'string' && decision.params.summary.trim()) {
-          this.message(run, session, decision.params.summary, { action: 'finish' });
+          reply = this.message(run, session, decision.params.summary, { action: 'finish' });
           return;
         }
         if (turn === 30) throw new Error('The Android agent reached the 30-turn limit. No further tool or prompt was sent.');
@@ -1070,13 +1291,14 @@ Continue the requested task with exactly one fenced JSON action.`;
           nativeReleased = false;
         }
       }
+      run.finalizing = true;
       const unknown = run.checkpoint.effect?.outcome === 'unknown';
       const stop = run.stopRequested ? (nativeReleased && providerSettled && !unknown ? 'confirmed' : 'requested') : 'none';
       let message = unknown ? this.recoveryMessage(run.checkpoint) : run.stopRequested
         ? stop === 'confirmed' ? 'Android confirmed Stop.' : 'Stop was requested. Android could not confirm all effects or cleanup.'
         : failure || this.notice || undefined;
       if (!nativeReleased) {
-        message = [message, 'The Android lease is still settling. Sending is paused.'].filter(Boolean).join(' ');
+        message = [message, 'The Android lease was still settling when this run ended.'].filter(Boolean).join(' ');
       } else if (!providerSettled && !unknown && !run.stopRequested) {
         message = [message, 'DeepSeek’s Stop could not be confirmed.'].filter(Boolean).join(' ');
       }
@@ -1086,44 +1308,124 @@ Continue the requested task with exactly one fenced JSON action.`;
           stop === 'confirmed' ? 'stopped' : failure ? 'failed' : 'completed',
         stop, message
       };
+      let durable = false;
+      let published = completion;
       if (run.checkpoint.revision) {
-        this.materialize(run.checkpoint, message);
-        const stored = this.save();
-        if (!stored && completion.outcome === 'completed') {
-          completion.outcome = 'interrupted';
-          completion.message = 'Android could not save the full chat history. The prompt was preserved in recovery.';
-          this.materialize(run.checkpoint, completion.message);
-        }
-        if (this.current === session) this.emit('session_loaded', { session });
-        // If a checkpoint write lost its reply the preceding durable revision remains authoritative.
-        if (stored && nativeReleased) {
-          await journal('remove', { runId: run.id, previousRevision: run.checkpoint.revision }).catch(() => {});
-        } else {
-          await this.write(run, { completion }).catch(() => {});
+        try {
+          await run.journalWrite;
+          await this.history.commit(`progress-${run.id}`);
+          const active = this.activity.androidSnapshot();
+          await this.commitTerminal(run.checkpoint, session, completion, run.messages.slice(run.saved.messages),
+            run.edits.slice(run.saved.edits), active && { ...active, events: active.events.slice(run.saved.events) });
+          if (!await this.hasReceipt(run.checkpoint)) throw new Error('Android history could not confirm the run receipt.');
+          durable = true;
+          this.discardStaging(run.id);
+          this.storageError = '';
+          if (nativeReleased) {
+            await journal('remove', { runId: run.id, previousRevision: run.checkpoint.revision }).catch(() => {});
+          }
+        } catch (error) {
+          this.failStorage(error);
+          const detail = 'Android could not save the reply and Activity together. Retry storage before closing MagNum, or inspect the original DeepSeek conversation.';
+          published = { ...completion, outcome: 'interrupted', message: [completion.message, detail].filter(Boolean).join(' ') };
+          this.unsettled.set(run.id, { session, prompt: this.promptFor(run.checkpoint),
+            notice: this.interruption(run.checkpoint, published.message!), completion,
+            messages: run.messages.slice(run.saved.messages), edits: run.edits.slice(run.saved.edits),
+            activity: this.activity.androidSnapshot() });
         }
       } else {
-        this.notice = failure || 'Android could not commit the run checkpoint.';
-        session = this.materialize(run.checkpoint, this.notice);
-        if (this.viewVersion === viewVersion) this.current = session;
-        this.save();
-        if (this.current === session) this.emit('session_loaded', { session });
+        this.failStorage(failure || 'Android could not write the run checkpoint. The prompt was not sent.');
+        this.emitMessage(session.id, this.interruption(run.checkpoint, this.storageError));
       }
-      if (!nativeReleased) {
+      this.activity.end(published.outcome, published.message || '');
+      if (durable) {
+        ++this.contentVersion;
+        if (this.selectedId === session.id) this.current = session;
+        this.emitMessage(session.id, this.promptFor(run.checkpoint));
+        if (reply) this.emit('agent_message', { ...reply, runId: run.id, msgId: reply.id, sessionId: session.id });
+        if (completion.message) this.emitMessage(session.id, this.interruption(run.checkpoint, completion.message));
+        this.emit('run_activity_changed');
+        void this.list();
+      } else {
+        this.emitUnsettled(session.id);
+      }
+      if (!nativeReleased || !durable) {
         this.recovering = true;
         this.cleanup = this.key(run);
         this.recoveryStarted = Date.now();
-        this.cleanupNotice = 'Android is waiting for the previous run to settle. Sending is paused.';
+        if (!nativeReleased) this.cleanupNotice = 'Android is waiting for the previous run to settle. Sending is paused.';
         this.report('busy', this.cleanupNotice);
       }
       this.run = undefined;
-      this.completion = completion;
-      this.emit(stop !== 'none' ? 'task_stopped' : 'task_finished', { ...completion });
+      this.completion = published;
+      this.emit(stop !== 'none' ? 'task_stopped' : 'task_finished', { ...published });
       this.publishState();
       if (this.readyState === WebSocket.OPEN) {
-        if (this.recovering) void this.recover();
-        else if (this.viewVersion !== viewVersion && this.current !== session) void this.open(this.current, this.navigationId);
+        if (this.recovering) {
+          if (!nativeReleased) void this.recover();
+        } else if (this.viewVersion !== viewVersion && this.selectedId !== session.id) void this.open(this.selectedId, this.navigationId, false);
         else void this.check(this.viewVersion);
       }
+    }
+  }
+
+  private async deleteSession(sessionId: string) {
+    try {
+      await this.history.delete(sessionId);
+      if (this.selectedId === sessionId) void this.open(undefined, this.navigationId);
+      this.emit('run_activity_changed');
+      void this.list(undefined, sessionId);
+    } catch (error) {
+      this.failStorage(error);
+    }
+  }
+
+  private async inspectActivity(action: Action) {
+    const sessionId = action.sessionId ?? null;
+    const { requestId } = action;
+    const event = action.action === 'get_run_history' ? 'run_history' : 'run_activity';
+    try {
+      await this.loadHistory();
+      if (event === 'run_history') {
+        const before = Array.isArray(action.before) ? action.before : undefined;
+        const page = await this.history.runs(sessionId, before);
+        const live = this.activity.androidSnapshot();
+        const overlays: HistoryRun[] = [];
+        if (live?.sessionId === sessionId) {
+          const { events: _events, hasEarlier: _more, ...summary } = live;
+          overlays.push(summary);
+        }
+        for (const pending of this.unsettled.values()) {
+          const item = pending.completion;
+          if (item.sessionId === sessionId) {
+            overlays.push({ runId: item.runId, provider: 'deepseek', sessionId,
+              startedAt: pending.prompt.ts!, endedAt: pending.prompt.ts!, outcome: 'interrupted', step: pending.notice.text });
+          }
+        }
+        const { items, next } = mergeHistoryPage(page, overlays, run => [run.startedAt, run.runId], before);
+        const runs = items.map(({ androidCompletion: _completion, androidEffect: _effect, ...summary }) => summary);
+        this.emit(event, { requestId, runs, next, hasMore: Boolean(next) });
+      } else {
+        const runId = action.activityRunId ?? '';
+        const before = typeof action.before === 'number' ? action.before : undefined;
+        let activity = await this.history.activity(sessionId, runId, before);
+        const live = this.activity.androidSnapshot();
+        if (live?.runId === runId && live.sessionId === sessionId) {
+          activity = { ...live, ...activityEventPage(live.events, before) };
+        }
+        const pending = this.unsettled.get(runId);
+        if (pending?.session.id === sessionId) {
+          activity = { ...activity, runId, sessionId, provider: 'deepseek', startedAt: pending.prompt.ts!,
+            endedAt: activity?.endedAt ?? pending.prompt.ts!, outcome: 'interrupted', step: pending.notice.text,
+            workspace: pending.completion.workspace.path,
+            ...(pending.activity ? activityEventPage(pending.activity.events, before)
+              : { events: activity?.events || [], hasEarlier: activity?.hasEarlier || false }) };
+        }
+        this.emit(event, { requestId, activity });
+      }
+    } catch (error) {
+      this.failStorage(error);
+      this.emit(event, { requestId, error: true });
     }
   }
 
@@ -1135,24 +1437,40 @@ Continue the requested task with exactly one fenced JSON action.`;
       case 'restore_android_view':
         this.restoreView();
         break;
+      case 'retry_android_storage':
+        if (!this.run) {
+          this.historyLoad = undefined;
+          this.recovering = true;
+          this.recoveryStarted = Date.now();
+          void this.recover();
+        }
+        break;
       case 'get_android_execution_state':
         if (this.recovering) void this.recover();
         else this.resumeRun();
         this.sendState();
         break;
       case 'get_sessions':
-        this.list();
+        void this.list();
         break;
       case 'new_chat':
       case 'load_session':
-        void this.open(this.sessions.find(s => action.action === 'load_session' && s.id === action.sessionId), action.navigationId);
+        void this.open(action.action === 'load_session' ? action.sessionId : undefined, action.navigationId);
+        break;
+      case 'load_older_sessions':
+        if (Array.isArray(action.before)) void this.list(action.before);
+        break;
+      case 'load_older_messages':
+        if (action.sessionId === this.selectedId && action.navigationId === this.navigationId && Array.isArray(action.before)) {
+          void this.showSession(this.viewVersion, action.before);
+        }
+        break;
+      case 'get_run_history':
+      case 'get_run_activity':
+        void this.inspectActivity(action);
         break;
       case 'delete_session':
-        if (this.run) break;
-        if (this.current?.id === action.sessionId) void this.open(undefined, this.navigationId);
-        this.sessions = this.sessions.filter(session => session.id !== action.sessionId);
-        this.save();
-        this.list(action.sessionId);
+        if (!this.run && !this.recovering && action.sessionId) void this.deleteSession(action.sessionId);
         break;
       case 'show_provider_browser':
       case 'switch_provider_account':
@@ -1174,9 +1492,12 @@ Continue the requested task with exactly one fenced JSON action.`;
         this.inspectFile(action);
         break;
       case 'get_edits_detail': {
-        const wanted = new Set(action.editIds || []);
-        const details = this.current?.editDetails || [];
-        this.emit('edits_detail', { edits: details.filter(edit => wanted.has(edit.id)) });
+        const sessionId = this.selectedId;
+        const version = this.viewVersion;
+        if (sessionId) void this.history.edits(sessionId, (action.editIds ?? []).slice(0, 8)).then(edits => {
+          if (version !== this.viewVersion) return;
+          for (const edit of edits) this.emit('edits_detail', { edits: [edit], navigationId: this.navigationId });
+        }).catch(error => this.failStorage(error));
         break;
       }
       case 'approve_patch':

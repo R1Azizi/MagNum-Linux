@@ -2,12 +2,13 @@ const assert = require('node:assert/strict');
 const { stat } = require('node:fs/promises');
 const path = require('node:path');
 const test = require('node:test');
+const installAndroidHistory = require('./android-history-fixture.cjs');
 const { chromium } = require('../src-tauri/resources/backend/node_modules/playwright');
 
 const dist = path.join(__dirname, '../dist');
 const origin = 'http://localhost:1430';
 
-async function openUI(t, options, setup) {
+async function openUI(t, options, setup, url = origin) {
   if (!await stat(path.join(dist, 'index.html')).catch(() => null)) {
     t.skip('Run npm run build first');
     return;
@@ -18,12 +19,13 @@ async function openUI(t, options, setup) {
   t.after(() => browser.close());
   const ui = await browser.newPage(options);
   ui.setDefaultTimeout(12000);
+  if (options.userAgent?.includes('Android')) await ui.addInitScript(installAndroidHistory);
   await ui.addInitScript(setup);
   await ui.route(origin + '/**', route => {
     const file = new URL(route.request().url()).pathname.slice(1) || 'index.html';
     return route.fulfill({ path: path.join(dist, file) });
   });
-  await ui.goto(origin);
+  await ui.goto(url);
   return ui;
 }
 
@@ -213,7 +215,8 @@ test('built compact Android UI preserves review and supports bounded file previe
     const other = 'content://fixture/other';
     const chat = '/a/chat/s/ui-test';
     const key = 'magnum_android_deepseek_sessions_v1';
-    if (!localStorage.getItem(key)) {
+    if (!sessionStorage.getItem('fixtureOtherSeeded')) {
+      sessionStorage.setItem('fixtureOtherSeeded', '1');
       localStorage.setItem(key, JSON.stringify([{
         id: 'other-session', title: 'Other saved chat', updatedAt: new Date().toISOString(),
         provider: 'deepseek', path: '/a/chat/s/other', messages: [{ id: 'other', role: 'user', text: 'Other chat message' }]
@@ -259,9 +262,13 @@ test('built compact Android UI preserves review and supports bounded file previe
       invoke: async (command, { request, output } = {}) => {
         if (command === 'plugin:android-provider|provider') {
           switch (request.operation) {
+            case 'history': return window.androidHistory(request);
             case 'journal': {
               const records = JSON.parse(sessionStorage.getItem('runJournal') || '{}');
-              if (request.action === 'list') return { records: Object.values(records) };
+              if (request.action === 'list') {
+                const keys = Object.keys(records).sort().filter(key => key > (request.after || ''));
+                return { records: keys.length ? [records[keys[0]]] : [], next: keys.length > 1 ? keys[0] : undefined };
+              }
               if ((records[request.runId]?.revision || 0) !== request.previousRevision) throw new Error('Wrong revision');
               if (request.action === 'put') records[request.runId] = request.record;
               else delete records[request.runId];
@@ -528,4 +535,296 @@ test('built compact Android UI preserves review and supports bounded file previe
   assert.equal(await file('large.txt').getAttribute('aria-current'), 'true');
   assert.equal(await text.textContent(), chunk);
 
+});
+
+const androidUA = 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36';
+
+function androidHistoryUI() {
+  window.isTauri = true;
+  const chats = 'magnum_android_deepseek_sessions_v1';
+  const runs = 'magnum_local_run_activity';
+  const selected = 'magnum_last_chat_deepseek';
+  const now = 1_700_000_000_000;
+  const mode = new URL(location.href).searchParams.get('fixture');
+  if (!sessionStorage.getItem('fixtureHistorySeeded')) {
+    sessionStorage.setItem('fixtureHistorySeeded', '1');
+    const initial = {
+      id: 'original', provider: 'deepseek', title: 'Original chat', updatedAt: new Date(now).toISOString(),
+      path: '/a/chat/s/original', systemPromptSent: true, workspacePath: 'content://legacy/workspace',
+      messages: [{ id: 'first', role: 'user', text: 'Oldest original message', ts: now, timestamp: '10:07' }],
+      editDetails: [{ id: 42, file: 'old.lua', status: 'applied', added: 1, deleted: 0, diff: [{ type: 'add', text: 'return true' }] }]
+    };
+    if (mode === 'large') {
+      initial.messages.push(...Array.from({ length: 499 }, (_, index) => ({
+        id: 'm' + index, role: 'agent', text: 'Legacy ' + index + '\n' + 'é😀'.repeat(index === 498 ? 12_000 : 1500), ts: now
+      })));
+    }
+    if (mode === 'invalid') initial.messages.push({ id: 'broken', role: 'agent', text: {} });
+    const other = { id: 'other', provider: 'deepseek', title: 'Other chat', updatedAt: new Date(now - 1000).toISOString(),
+      path: '/a/chat/s/other', messages: [{ id: 'other-message', role: 'user', text: 'Other saved message', ts: now }] };
+    localStorage.setItem(chats, JSON.stringify([initial, other]));
+    localStorage.setItem(selected, mode === 'recovery' ? 'other' : 'original');
+    localStorage.setItem(runs, JSON.stringify([{ runId: 'legacy-run', sessionId: 'original', provider: 'deepseek',
+      workspace: 'content://legacy/workspace', startedAt: now, endedAt: now + 1, step: 'Legacy activity', outcome: 'completed',
+      events: Array.from({ length: 38 }, (_, index) => ({
+        id: index + 1, ts: now, type: 'tool_result', action: 'read_file',
+        message: 'Stored activity ' + (index + 1), output: 'é😀'.repeat(600)
+      })) }]));
+    if (mode === 'recovery') {
+      const runId = '3abcd000-0000-0000-0000-000000000000';
+      const checkpoint = { runId, ownerId: '3abcd001-0000-0000-0000-000000000000', requestId: 'recover-request', sessionId: 'original',
+        version: 1, revision: 8, startedAt: now + 2000, prompt: 'Recovered original prompt', promptStatus: 'observed',
+        workspace: { path: 'content://legacy/workspace', name: 'Original folder' }, conversationPath: initial.path,
+        providerPending: false, stopRequested: true, effect: { kind: 'tool', action: 'patch_file', turnId: 'old-turn',
+          outcome: 'unknown', digest: 'retained-digest', targets: ['old.lua'] }, continuation: { action: 'read_file', nextColumn: 18 } };
+      sessionStorage.setItem('journal', JSON.stringify({ [runId]: checkpoint }));
+      sessionStorage.setItem('lease', JSON.stringify({ ownerId: checkpoint.ownerId, runId, phase: 'settling' }));
+      sessionStorage.setItem('holdLease', '1');
+    }
+  }
+  window.streamBusy = true;
+  window.historyPackets = [];
+  const BaseEvent = window.MessageEvent;
+  window.MessageEvent = class extends BaseEvent {
+    constructor(type, init) {
+      if (init?.data && typeof init.data === 'string') {
+        const packet = JSON.parse(init.data);
+        if (['session_loaded', 'older_messages_loaded', 'agent_streaming'].includes(packet.event)) {
+          window.historyPackets.push({ event: packet.event, sessionId: packet.session?.id ?? packet.sessionId,
+            messages: packet.session?.messages?.map(item => item.id), bytes: new TextEncoder().encode(init.data).length });
+        }
+      }
+      super(type, init);
+    }
+  };
+  let current = '/';
+  const status = () => JSON.parse(sessionStorage.getItem('lease') || '{"phase":"released"}');
+  const turn = (request, state) => ({ state, path: current, viewId: 'fixture-view', documentId: 'fixture-doc',
+    routeId: '0', turnId: request.turnId, observed: state !== 'filled' });
+  window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (command, { request } = {}) => {
+    if (command === 'plugin:android-provider|android_agent') {
+      if (request.action === 'begin') {
+        sessionStorage.setItem('lease', JSON.stringify({ ownerId: request.ownerId, runId: request.runId, phase: 'active' }));
+      }
+      if (request.action === 'end' && request.runId === status().runId && !sessionStorage.getItem('holdLease')) {
+        sessionStorage.removeItem('lease');
+      }
+      return status();
+    }
+    if (command !== 'plugin:android-provider|provider') return null;
+    switch (request.operation) {
+      case 'history': return window.androidHistory(request);
+      case 'journal': {
+        const records = JSON.parse(sessionStorage.getItem('journal') || '{}');
+        const keys = Object.keys(records).sort().filter(key => key > (request.after || ''));
+        if (request.action === 'list') return { records: keys.length ? [records[keys[0]]] : [],
+          next: keys.length > 1 ? keys[0] : undefined };
+        if ((records[request.runId]?.revision || 0) !== request.previousRevision) throw Error('Wrong journal revision');
+        if (request.action === 'put') records[request.runId] = request.record;
+        if (request.action === 'remove') {
+          if (sessionStorage.getItem('holdPrune')) throw Error('Injected crash before prune');
+          delete records[request.runId];
+        }
+        sessionStorage.setItem('journal', JSON.stringify(records));
+        return {};
+      }
+      case 'navigate': current = request.path; return {};
+      case 'status': return sessionStorage.getItem('offline') ? { state: 'unavailable' } : turn(request, 'ready');
+      case 'fill': return turn(request, 'filled');
+      case 'submit':
+        sessionStorage.setItem('submissions', String(+(sessionStorage.getItem('submissions') || 0) + 1));
+        return turn(request, 'clicked');
+      case 'poll': return { ...turn(request, 'reply'), text: 'Unchanged partial and final reply', busy: window.streamBusy };
+      case 'stop': return turn(request, 'idle');
+      default: throw Error('Unexpected Android operation ' + request.operation);
+    }
+  } };
+}
+
+async function selectAndroidChat(ui, title) {
+  await ui.keyboard.press('Control+b');
+  await ui.locator('.session-row').getByText(title, { exact: true }).click();
+}
+
+test('Android migrates 500 messages and pages history by bytes, then restores the unchanged partial only for its owner chat', async t => {
+  const ui = await openUI(t, { userAgent: androidUA }, androidHistoryUI, origin + '/?fixture=large');
+  const send = ui.getByRole('button', { name: 'Send', exact: true });
+  const composer = ui.locator('textarea').first();
+  const older = ui.getByRole('button', { name: 'Load older messages', exact: true });
+  await older.waitFor();
+  await ui.getByText('Legacy 498', { exact: false }).first().waitFor();
+  await ui.evaluate(() => { window.pauseOlderPage = true; });
+  await older.click();
+  await ui.waitForFunction(() => Boolean(window.releaseOlderPage));
+  await selectAndroidChat(ui, 'Other chat');
+  await ui.getByText('Other saved message', { exact: true }).first().waitFor();
+  await ui.evaluate(() => window.releaseOlderPage());
+  assert.equal(await ui.getByText('Legacy 497', { exact: false }).count(), 0);
+  await selectAndroidChat(ui, 'Original chat');
+  await older.click();
+  await ui.getByText('Legacy 497', { exact: false }).first().waitFor();
+  await older.click();
+  await ui.waitForFunction(() => window.historyPackets.filter(item => item.event === 'older_messages_loaded').length === 2);
+  const evidence = await ui.evaluate(async () => ({
+    records: Object.values((await window.historyState()).records),
+    packets: window.historyPackets,
+    calls: window.historyCalls
+  }));
+  const messages = evidence.records.filter(row => row.kind === 'message' && row.scope === 'original').sort((a, b) => a.order - b.order);
+  assert.equal(messages.length, 500);
+  assert.equal(JSON.parse(messages[0].json).timestamp, '10:07');
+  assert.equal(messages[499].key, 'm498');
+  assert.equal(JSON.parse(messages[499].json).text, 'Legacy 498\n' + 'é😀'.repeat(12_000));
+  assert.ok(evidence.calls.filter(call => call.action === 'page').every(call => call.bytes <= 262144 && call.count <= 30));
+  assert.ok(evidence.calls.some(call => call.action === 'record' && call.id === 'm498' && call.offset === 65536));
+  const olderIds = evidence.packets.filter(packet => packet.event === 'older_messages_loaded').flatMap(packet => packet.messages);
+  assert.equal(new Set(olderIds).size, olderIds.length);
+  assert.ok(evidence.packets.filter(packet => packet.event === 'older_messages_loaded').every(packet =>
+    packet.messages.join(',') === [...packet.messages].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))).join(',')));
+  assert.equal(JSON.parse(evidence.records.find(row => row.kind === 'edit').json).diff[0].text, 'return true');
+  const meta = JSON.parse(evidence.records.find(row => row.kind === 'session' && row.key === 'original').json);
+  assert.equal(meta.systemPromptSent, true);
+  assert.equal(meta.workspacePath, 'content://legacy/workspace');
+  assert.equal(meta.path, '/a/chat/s/original');
+  assert.equal(evidence.records.filter(row => row.kind === 'event').length, 38);
+  assert.equal(await ui.evaluate(() => localStorage.getItem('magnum_android_deepseek_sessions_v1')), null);
+  await ui.getByRole('button', { name: 'View', exact: true }).click();
+  await ui.locator('.dropdown-item').getByText('Activity', { exact: true }).click();
+  const activity = ui.getByRole('region', { name: 'Run Activity' });
+  await activity.getByText('Stored activity 38', { exact: true }).waitFor();
+  assert.equal(await activity.getByText('Stored activity 1', { exact: true }).count(), 0);
+  await activity.getByRole('button', { name: 'Load earlier activity' }).click();
+  await activity.getByText('Stored activity 1', { exact: true }).waitFor();
+  await ui.keyboard.press('Escape');
+
+  await composer.fill('Keep my partial reply');
+  await send.click();
+  const partial = ui.getByText('Unchanged partial and final reply', { exact: true });
+  await partial.waitFor();
+  await selectAndroidChat(ui, 'Other chat');
+  await partial.waitFor({ state: 'hidden' });
+  await selectAndroidChat(ui, 'Original chat');
+  await partial.waitFor();
+  assert.equal(await ui.evaluate(() => sessionStorage.getItem('submissions')), '1');
+  await ui.evaluate(() => {
+    const key = 'magnum_android_deepseek_sessions_v1';
+    const original = localStorage.getItem(key) ?? '';
+    // Fill the remaining Web Storage quota, then check that a legacy write would fail.
+    let size = 5 * 1024 * 1024 - original.length - 1024;
+    while (size > 0) {
+      try { localStorage.setItem('quota-filler', 'q'.repeat(size)); break; }
+      catch { size -= 1024; }
+    }
+    try { localStorage.setItem(key, original + ' '.repeat(32_768)); }
+    catch (error) { if (error.name === 'QuotaExceededError') window.legacyQuota = true; }
+    window.streamBusy = false;
+  });
+  assert.equal(await ui.evaluate(() => window.legacyQuota), true);
+  await ui.waitForFunction(() => Object.keys(JSON.parse(sessionStorage.getItem('journal'))).length === 0);
+  await ui.reload();
+  await partial.waitFor();
+  assert.equal(await partial.count(), 1);
+  assert.equal(await ui.evaluate(async () => Object.values((await window.historyState()).records)
+    .filter(row => row.kind === 'message' && row.scope === 'original').length), 502);
+  assert.equal(await ui.evaluate(() => localStorage.getItem('magnum_last_chat_deepseek')), 'original');
+});
+
+test('Android retains readable legacy history after invalid input and rolls migration forward atomically on retry', async t => {
+  const ui = await openUI(t, { userAgent: androidUA }, androidHistoryUI, origin + '/?fixture=invalid');
+  const retry = ui.getByRole('button', { name: 'Retry storage', exact: true });
+  await retry.waitFor();
+  await ui.getByText('Oldest original message', { exact: true }).first().waitFor();
+  assert.equal(await ui.evaluate(async () => Object.keys((await window.historyState()).records).length), 0);
+  assert.equal(await ui.evaluate(() => JSON.parse(localStorage.getItem('magnum_android_deepseek_sessions_v1'))[0].messages[1].id), 'broken');
+  await ui.evaluate(() => {
+    const key = 'magnum_android_deepseek_sessions_v1';
+    const sessions = JSON.parse(localStorage.getItem(key));
+    sessions[0].messages.pop();
+    localStorage.setItem(key, JSON.stringify(sessions));
+    sessionStorage.setItem('failMigration', '1');
+  });
+  await retry.click();
+  await ui.getByRole('status').filter({ hasText: 'Injected SQLite full' }).first().waitFor();
+  await ui.getByText('Oldest original message', { exact: true }).first().waitFor();
+  assert.equal(await ui.evaluate(async () => Object.keys((await window.historyState()).records).length), 0);
+  await ui.reload();
+  await retry.waitFor();
+  await ui.getByText('Oldest original message', { exact: true }).first().waitFor();
+  await ui.evaluate(() => sessionStorage.removeItem('failMigration'));
+  await retry.click();
+  await retry.waitFor({ state: 'hidden' });
+  await ui.evaluate(() => sessionStorage.setItem('offline', '1'));
+  await ui.reload();
+  await ui.getByText('Oldest original message', { exact: true }).first().waitFor();
+  assert.deepEqual(await ui.evaluate(async () => {
+    const rows = Object.values((await window.historyState()).records);
+    return ['meta', 'session', 'message', 'edit', 'run', 'event'].map(kind => rows.filter(row => row.kind === kind).length);
+  }), [1, 2, 2, 1, 1, 38]);
+});
+
+test('Android retains terminal reply and Activity across quota failure, interrupted commit and pre-prune crash', async t => {
+  const ui = await openUI(t, { userAgent: androidUA }, androidHistoryUI);
+  await ui.getByText('Oldest original message', { exact: true }).first().waitFor();
+  const reply = ui.getByText('Unchanged partial and final reply', { exact: true });
+  const retry = ui.getByRole('button', { name: 'Retry storage', exact: true });
+  await ui.evaluate(() => {
+    sessionStorage.setItem('failTerminal', '1');
+    window.streamBusy = false;
+  });
+  await ui.locator('textarea').first().fill('Persist both or neither');
+  await ui.getByRole('button', { name: 'Send', exact: true }).click();
+  await retry.waitFor();
+  await ui.getByText(/could not save the reply and Activity together/).waitFor();
+  const snapshot = () => ui.evaluate(async () => {
+    const { records, sealed } = await window.historyState();
+    const journal = Object.values(JSON.parse(sessionStorage.getItem('journal') || '{}'));
+    return { durableReply: Object.values(records).some(row => row.kind === 'message' && row.json.includes('Unchanged partial')),
+      terminal: Object.values(records).filter(row => row.kind === 'run' && row.key !== 'legacy-run' && JSON.parse(row.json).outcome !== null).length,
+      sealed: Object.keys(sealed).length, journal: journal.length,
+      submissions: sessionStorage.getItem('submissions') };
+  });
+  assert.deepEqual(await snapshot(), { durableReply: false, terminal: 0, sealed: 1, journal: 1, submissions: '1' });
+  await ui.evaluate(() => {
+    sessionStorage.removeItem('failTerminal');
+    window.beforeTerminalCommit = () => new Promise(() => { window.commitSuspended = true; });
+  });
+  await retry.click();
+  await ui.waitForFunction(() => window.commitSuspended);
+  await ui.evaluate(() => sessionStorage.setItem('holdPrune', '1'));
+  await ui.reload();
+  await reply.waitFor();
+  assert.deepEqual(await snapshot(), { durableReply: true, terminal: 1, sealed: 0, journal: 1, submissions: '1' });
+  await ui.evaluate(() => sessionStorage.removeItem('holdPrune'));
+  await ui.reload();
+  await reply.waitFor();
+  await ui.waitForFunction(() => Object.keys(JSON.parse(sessionStorage.getItem('journal'))).length === 0);
+  assert.equal(await reply.count(), 1);
+  assert.deepEqual(await snapshot(), { durableReply: true, terminal: 1, sealed: 0, journal: 0, submissions: '1' });
+});
+
+test('Android recovery keeps the selected chat independent and holds an unknown outcome and Stop until lease settlement', async t => {
+  const ui = await openUI(t, { userAgent: androidUA }, androidHistoryUI, origin + '/?fixture=recovery');
+  await ui.getByText('Other saved message', { exact: true }).first().waitFor();
+  await ui.waitForFunction(() => window.committedHistoryBatches.includes('3abcd000-0000-0000-0000-000000000000'));
+  assert.equal(await ui.getByText('Recovered original prompt', { exact: true }).count(), 0);
+  assert.equal(await ui.evaluate(() => localStorage.getItem('magnum_last_chat_deepseek')), 'other');
+  assert.equal(await ui.evaluate(() => Object.keys(JSON.parse(sessionStorage.getItem('journal'))).length), 1);
+  await selectAndroidChat(ui, 'Original chat');
+  await ui.getByText('Recovered original prompt', { exact: true }).first().waitFor();
+  await ui.getByText(/could not confirm patch_file/).waitFor();
+  await ui.evaluate(() => {
+    sessionStorage.removeItem('holdLease');
+    window.dispatchEvent(new Event('pageshow'));
+  });
+  await ui.waitForFunction(() => Object.keys(JSON.parse(sessionStorage.getItem('journal'))).length === 0);
+  assert.deepEqual(await ui.evaluate(async () => {
+    const rows = Object.values((await window.historyState()).records);
+    const prompt = JSON.parse(rows.find(row => row.key === 'recover-request').json);
+    const activity = JSON.parse(rows.find(row => row.kind === 'run' && row.key.startsWith('3abcd')).json);
+    return { prompt: prompt.androidSubmission, boundary: prompt.androidEffect.outcome, target: prompt.androidEffect.targets,
+      nextColumn: prompt.androidContinuation.nextColumn, stop: activity.androidCompletion.stop, outcome: activity.outcome,
+      noticeCount: rows.filter(row => row.kind === 'message' && row.key.startsWith('android-run-')).length,
+      submissions: sessionStorage.getItem('submissions') };
+  }), { prompt: 'observed', boundary: 'unknown', target: ['old.lua'], nextColumn: 18,
+    stop: 'requested', outcome: 'interrupted', noticeCount: 1, submissions: null });
 });

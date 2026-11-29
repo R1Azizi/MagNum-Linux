@@ -23,9 +23,16 @@ async fn provider<R: Runtime>(
         return Err("Provider chat is available from the main window.".into());
     }
     let operation = request["operation"].as_str().unwrap_or_default();
-    if operation == "journal" {
+    if matches!(operation, "journal" | "history") {
         return handle
-            .run_mobile_plugin_async("runJournal", request)
+            .run_mobile_plugin_async(
+                if operation == "journal" {
+                    "runJournal"
+                } else {
+                    "chatHistory"
+                },
+                request,
+            )
             .await
             .map_err(|e| e.to_string());
     }

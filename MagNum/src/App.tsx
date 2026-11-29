@@ -142,7 +142,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     currentSessionId,
     pendingPatches,
     pendingCommand,
-    androidReview, androidReviewNotice,
+    androidReview, androidReviewNotice, androidStorageError, loadOlderChats,
     editDetails,
     terminalLogs,
     patchHistory,
@@ -296,6 +296,9 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
             </button>
           )}
           {androidReviewNotice && <p role="status" dir="auto">{androidReviewNotice}</p>}
+          {androidStorageError && <button className="prompt-chip" onClick={() => sendAction('retry_android_storage')}>
+            {t.retryAndroidStorage}
+          </button>}
         </div>
       )}
 
@@ -344,6 +347,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
                 loadSession(id);
                 if (compactLayout) closeDrawer();
               }}
+              onLoadOlderChats={loadOlderChats}
               onDeleteSession={(id) => sendAction('delete_session', { sessionId: id })}
               onDiagnose={() => setIsSettingsOpen(true)}
               onToggleSidebar={toggleSidebar}

@@ -24,6 +24,7 @@ interface LeftSidebarProps {
   onStartScratch: () => void;
   onOpenFilters: () => void;
   onLoadSession: (id: string) => void;
+  onLoadOlderChats?: () => void;
   onDeleteSession: (id: string) => void;
   onDiagnose: () => void;
   onToggleSidebar: () => void;
@@ -44,7 +45,7 @@ const navBtn: React.CSSProperties = {
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   selectedProvider, activeWorkspace, sessions, currentSessionId, recentWorkspaces,
   onNewChat, onOpenFolder, onBrowseInApp, onOpenWorkspace, onStartScratch, onOpenFilters,
-  onLoadSession, onDeleteSession, onDiagnose, onToggleSidebar, lang = 'en'
+  onLoadSession, onLoadOlderChats, onDeleteSession, onDiagnose, onToggleSidebar, lang = 'en'
 }) => {
   const t = translations[lang];
   const isFa = lang === 'fa';
@@ -210,6 +211,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               );
             })
           )}
+          {onLoadOlderChats && <button style={navBtn} onClick={onLoadOlderChats}>{t.loadOlderChats}</button>}
         </div>
       </div>
 

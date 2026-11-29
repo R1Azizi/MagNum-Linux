@@ -1,4 +1,4 @@
-import type { AndroidReview, AndroidRunCompletion, AndroidRunIdentity, ModelProvider, RunActivity, RunActivityEvent } from '../types';
+import type { AndroidReview, AndroidRunIdentity, ModelProvider, RunActivity, RunActivityEvent } from '../types';
 
 // Legacy engines send tool events without the desktop history protocol.
 const storageKey = 'magnum_local_run_activity';
@@ -17,10 +17,20 @@ function restore(): LocalRun[] {
 }
 
 export class LocalRunActivity {
-  private runs = restore();
+  private runs: LocalRun[];
   private active: LocalRun | undefined;
 
+  private readonly android: boolean;
+
+  constructor(android = false) {
+    this.android = android;
+    this.runs = android ? [] : restore();
+  }
+
+  androidSnapshot() { return this.active; }
+
   private save() {
+    if (this.android) return;
     try { localStorage.setItem(storageKey, JSON.stringify(this.runs)); } catch {}
   }
 
@@ -30,7 +40,7 @@ export class LocalRunActivity {
       runId, sessionId, provider, workspace, startedAt: Date.now(), endedAt: null,
       step: 'Preparing run', outcome: null, events: [], hasEarlier: false
     };
-    this.runs = [this.active, ...this.runs].slice(0, 25);
+    if (!this.android) this.runs = [this.active, ...this.runs].slice(0, 25);
     this.save();
   }
 
@@ -66,22 +76,6 @@ export class LocalRunActivity {
     return changed;
   }
 
-  completeAndroid(completion: AndroidRunCompletion) {
-    if (this.active?.runId === completion.runId) return this.end(completion.outcome, completion.message || '');
-    let saved = this.runs.find(run => run.runId === completion.runId);
-    const step = (completion.message || '').slice(0, 1000);
-    if (saved?.endedAt && saved.outcome === completion.outcome && saved.step === step) return false;
-    if (!saved) {
-      saved = { runId: completion.runId, sessionId: completion.sessionId, provider: 'deepseek',
-        workspace: completion.workspace.path, startedAt: Date.now(), endedAt: null, step: '',
-        outcome: null, events: [], hasEarlier: false };
-      this.runs = [saved, ...this.runs].slice(0, 25);
-    }
-    Object.assign(saved, { outcome: completion.outcome, step, endedAt: Date.now() });
-    this.save();
-    return true;
-  }
-
   end(outcome: NonNullable<RunActivity['outcome']>, step: string) {
     if (!this.active) return false;
     Object.assign(this.active, { outcome, step: step.slice(0, 1000), endedAt: Date.now() });
@@ -106,13 +100,23 @@ export class LocalRunActivity {
     const add = (fields: Omit<RunActivityEvent, 'id' | 'ts'>) => {
       const id = (run.events[run.events.length - 1]?.id || 0) + 1;
       run.events.push({ id, ts: Date.now(), ...fields });
-      run.events = run.events.slice(-100);
-      for (const event of run.events.filter(item => item.output).slice(0, -5)) delete event.output;
+      if (!this.android) {
+        run.events = run.events.slice(-100);
+        for (const event of run.events.filter(item => item.output).slice(0, -5)) delete event.output;
+      }
     };
     switch (data.event) {
       case 'sessions_list':
         if (data.android || run.sessionId || typeof data.currentSessionId !== 'string') return false;
         run.sessionId = data.currentSessionId;
+        break;
+      case 'agent_status':
+        if (!this.android) return false;
+        run.step = text(data.text) || run.step;
+        break;
+      case 'stop_requested':
+        if (!this.android) return false;
+        add({ type: 'stop_requested' });
         break;
       case 'run_step':
         run.step = text(data.text) || run.step;
