@@ -35,3 +35,4 @@ Desktop.ini
 # Generated Linux binary (built by MagNum/scripts/build-fs.js)
 MagNum/src-tauri/resources/backend/magnum-fs
 MagNum/src-tauri/resources/backend/owned-shell
+android-r02-integration/
