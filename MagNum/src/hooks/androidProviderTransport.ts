@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
-  AndroidPreviewRange, AndroidPreviewWindow, AndroidEffectOutcome, AndroidExecutionState, AndroidReview, AndroidReviewDecision, AndroidReviewTarget,
+  AndroidPreviewRange, AndroidPreviewWindow, AndroidWorkspaceStatus, AndroidWorkspaceWait, AndroidEffectOutcome, AndroidExecutionState, AndroidReview, AndroidReviewDecision, AndroidReviewTarget,
   AndroidRunCheckpoint, AndroidRunCompletion, AndroidRunIdentity, AndroidTurnBinding,
   ChatMessage, EditDetail, FileNode, RunActivity, SessionSnapshot
 } from '../types';
@@ -48,7 +48,10 @@ type PreviewRequest = {
   requestId: string;
   workspaceGeneration: number;
   range: AndroidPreviewRange;
+  deadline: number;
 };
+type FolderSelection = { path: string; flags?: number };
+type FolderRequest = FolderSelection & { deadline: number };
 type Run = {
   id: string;
   workspace: string;
@@ -112,6 +115,8 @@ const lastChatKey = 'magnum_last_chat_deepseek';
 const reviewOwnerKey = 'magnum_android_pending_review_owner';
 const promptLimit = 65_000;
 const providerTimeout = 6_000;
+const workspaceWait = 15_000;
+const workspaceBusyError = 'MAGNUM_WORKSPACE_UI_BUSY';
 const toolTimeout = 30_000;
 const turnTimeout = 180_000;
 const conversationPath = /^\/(?:a\/)?chat\/(?:s\/)?[\w-]+$/;
@@ -192,10 +197,15 @@ export class AndroidProviderTransport implements ChatTransport {
   private folder = '';
   private workspaceVersion = 0;
   private treeTruncated = false;
-  private activePreview = false;
+  // UI waiters can expire while Android still owns the serialized SAF worker.
+  private workspaceCall?: { deadline: number };
+  private workspaceTimer?: ReturnType<typeof setTimeout>;
+  private picker?: object;
+  private pendingFolder?: FolderRequest;
+  private retryFolder?: FolderSelection;
+  private workspaceStatus: AndroidWorkspaceStatus = { busy: false };
   private pendingPreview?: PreviewRequest;
   private tools: AndroidTool[] = [];
-  private workspaceBusy = false;
   private nextEditId = Date.now() * 1000;
   private tree: FileNode[] = [];
   private revision = 0;
@@ -224,6 +234,7 @@ export class AndroidProviderTransport implements ChatTransport {
   close() {
     this.readyState = WebSocket.CLOSED;
     clearTimeout(this.timer);
+    clearTimeout(this.workspaceTimer);
     clearTimeout(this.recoveryTimer);
     if (this.run) this.stopRun(this.run);
   }
@@ -492,7 +503,8 @@ export class AndroidProviderTransport implements ChatTransport {
     void this.list();
     this.emit('android_provider_status', { status: this.access || 'checking', detail: this.statusDetail });
     this.publishWorkspace();
-    this.emit('android_workspace_status', { busy: this.workspaceBusy });
+    this.refreshWorkspaceWaits();
+    this.emit('android_workspace_status', { ...this.workspaceStatus });
     this.emit('android_workspace_capabilities', { tools: this.tools });
     this.sendState();
   }
@@ -671,23 +683,12 @@ export class AndroidProviderTransport implements ChatTransport {
 
   private async restoreWorkspace() {
     const saved = localStorage.getItem(workspaceKey) || '';
-    const restoreFolder = saved.startsWith('content://');
-    if (restoreFolder) {
-      this.workspaceBusy = true;
-      this.emit('android_workspace_status', { busy: true });
-    }
+    if (saved.startsWith('content://')) this.inspectWorkspace({ path: saved });
     try {
       this.tools = (await androidAgent<{ tools: AndroidTool[] }>('capabilities')).tools;
-      if (restoreFolder) {
-        await this.selectWorkspace(saved);
-        this.emit('android_workspace_status');
-      }
-    } catch (error) {
-      if (restoreFolder || !this.workspaceBusy) {
-        this.emit('android_workspace_status', { message: errorMessage(error) });
-      }
+    } catch {
+      this.tools = [];
     } finally {
-      if (restoreFolder) this.workspaceBusy = false;
       this.emit('android_workspace_capabilities', { tools: this.tools });
     }
   }
@@ -699,10 +700,7 @@ export class AndroidProviderTransport implements ChatTransport {
     });
   }
 
-  private async selectWorkspace(path: string) {
-    const { tree, name, truncated } = path
-      ? await androidAgent<WorkspaceTree>('inspect', { path })
-      : { tree: [], name: '', truncated: false };
+  private selectWorkspace(path: string, { tree, name, truncated }: WorkspaceTree) {
     localStorage.setItem(workspaceKey, path);
     ++this.workspaceVersion;
     this.pendingPreview = undefined;
@@ -713,54 +711,152 @@ export class AndroidProviderTransport implements ChatTransport {
     this.publishWorkspace();
   }
 
+  private reportWorkspace(status: AndroidWorkspaceStatus) {
+    this.workspaceStatus = status;
+    this.emit('android_workspace_status', { ...status });
+  }
+
   private async changeWorkspace(action: Action) {
-    if (this.workspaceBusy) return;
-    this.workspaceBusy = true;
-    this.emit('android_workspace_status', { busy: true });
-    try {
-      if (action.action === 'close_folder') {
-        await this.selectWorkspace('');
-      } else {
-        const { path } = await androidAgent<{ path?: string }>('pick_folder');
-        if (path) await this.selectWorkspace(path);
-      }
-      this.emit('android_workspace_status');
-    } catch (error) {
-      this.emit('android_workspace_status', { message: errorMessage(error) });
-    } finally {
-      this.workspaceBusy = false;
+    if (action.action === 'close_folder') {
+      this.pendingFolder = this.retryFolder = undefined;
+      if (this.workspace) this.selectWorkspace('', { tree: [], name: '' });
+      else localStorage.removeItem(workspaceKey);
+      this.reportWorkspace({ busy: false });
+      this.refreshWorkspaceWaits();
+      return;
     }
+    // Keep the picker invocation reserved even when Close superseded its result.
+    if (this.picker || this.pendingFolder) return;
+    if (action.action === 'retry_folder') {
+      if (this.retryFolder) this.inspectWorkspace(this.retryFolder);
+      return;
+    }
+    if (this.workerExpired()) {
+      this.reportWorkspace({ busy: false, wait: 'blocked', retry: Boolean(this.retryFolder) });
+      return;
+    }
+    const picker = this.picker = {};
+    this.reportWorkspace({ busy: true, picking: true });
+    try {
+      const selection = await androidAgent<Partial<FolderSelection>>('pick_folder');
+      if (this.picker !== picker || !this.workspaceStatus.picking || this.readyState !== WebSocket.OPEN) return;
+      if (selection.path) this.inspectWorkspace({ path: selection.path, flags: selection.flags });
+      else this.reportWorkspace({ busy: false, retry: Boolean(this.retryFolder) });
+    } catch (error) {
+      if (this.picker === picker && this.workspaceStatus.picking) {
+        this.reportWorkspace({ busy: false, message: errorMessage(error), retry: Boolean(this.retryFolder) });
+      }
+    } finally {
+      this.picker = undefined;
+    }
+  }
+
+  private workerExpired() {
+    return this.workspaceCall !== undefined && Date.now() >= this.workspaceCall.deadline;
+  }
+
+  private workspaceDeadline() {
+    // A new selection cannot extend the time spent waiting for the occupied worker.
+    return Math.min(Date.now() + workspaceWait, this.workspaceCall?.deadline ?? Infinity);
+  }
+
+  private inspectWorkspace(selection: FolderSelection) {
+    this.retryFolder = selection;
+    if (this.workerExpired()) {
+      this.reportWorkspace({ busy: false, wait: 'blocked', retry: true });
+      return;
+    }
+    this.pendingFolder = { ...selection, deadline: this.workspaceDeadline() };
+    this.reportWorkspace({ busy: true });
+    this.refreshWorkspaceWaits();
   }
 
   private inspectFile(action: Action) {
     const { filename, requestId, workspaceGeneration, range } = action;
     if (!this.workspace || !filename || !requestId || !range || workspaceGeneration !== this.workspaceVersion) return;
-    this.pendingPreview = { filename, requestId, workspaceGeneration, range };
-    if (!this.activePreview) void this.readPreviews();
+    const request = { filename, requestId, workspaceGeneration, range, deadline: this.workspaceDeadline() };
+    if (this.workerExpired()) {
+      this.pendingPreview = undefined;
+      this.refreshWorkspaceWaits();
+      this.finishPreview(request, { wait: 'blocked' });
+      return;
+    }
+    this.pendingPreview = request;
+    this.refreshWorkspaceWaits();
   }
 
-  private async readPreviews() {
-    // Wait for the underlying IPC to settle before issuing another read.
-    // SAF providers may block and the WebView cannot cancel their streams.
-    this.activePreview = true;
-    while (this.pendingPreview && this.readyState === WebSocket.OPEN) {
-      const request = this.pendingPreview;
-      const { filename, requestId, workspaceGeneration, range } = request;
-      let result: { window: AndroidPreviewWindow } | { error: string };
-      try {
-        const window = await androidAgent<AndroidPreviewWindow>('preview', {
-          path: this.workspace, file: filename, ...range
-        });
-        result = { window };
-      } catch (error) {
-        result = { error: errorMessage(error) || 'Android could not read the file.' };
-      }
-      if (this.pendingPreview === request && workspaceGeneration === this.workspaceVersion) {
-        this.pendingPreview = undefined;
-        this.emit('android_file_preview', { filename, requestId, workspaceGeneration, ...result });
-      }
+  private finishPreview(request: PreviewRequest, result: { window: AndroidPreviewWindow } | { error: string } | { wait: AndroidWorkspaceWait }) {
+    const { filename, requestId, workspaceGeneration } = request;
+    this.emit('android_file_preview', { filename, requestId, workspaceGeneration, ...result });
+  }
+
+  private refreshWorkspaceWaits() {
+    clearTimeout(this.workspaceTimer);
+    if (this.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    if (this.pendingFolder && now >= this.pendingFolder.deadline) {
+      this.pendingFolder = undefined;
+      this.reportWorkspace({ busy: false, wait: 'timeout', retry: true });
     }
-    this.activePreview = false;
+    if (this.pendingPreview && now >= this.pendingPreview.deadline) {
+      const request = this.pendingPreview;
+      this.pendingPreview = undefined;
+      this.finishPreview(request, { wait: 'timeout' });
+    }
+    const deadline = Math.min(this.pendingFolder?.deadline ?? Infinity, this.pendingPreview?.deadline ?? Infinity);
+    if (Number.isFinite(deadline)) {
+      this.workspaceTimer = setTimeout(() => this.refreshWorkspaceWaits(), deadline - now);
+    }
+    if (this.workspaceCall) return;
+    if (this.pendingFolder) void this.readWorkspace(this.pendingFolder);
+    else if (this.pendingPreview) void this.readPreviews(this.pendingPreview);
+  }
+
+  private async readWorkspace(request: FolderRequest) {
+    const { path, flags, deadline } = request;
+    this.workspaceCall = request;
+    try {
+      const result = await androidAgent<WorkspaceTree>('inspect', { path, flags, deadline });
+      if (this.pendingFolder !== request || Date.now() >= deadline || this.readyState !== WebSocket.OPEN) return;
+      this.selectWorkspace(path, result);
+      this.pendingFolder = undefined;
+      this.retryFolder = undefined;
+      this.reportWorkspace({ busy: false });
+    } catch (error) {
+      if (this.pendingFolder !== request || Date.now() >= deadline || this.readyState !== WebSocket.OPEN) return;
+      this.pendingFolder = undefined;
+      const message = errorMessage(error);
+      this.reportWorkspace(message.includes(workspaceBusyError)
+        ? { busy: false, wait: 'blocked', retry: true }
+        : { busy: false, message, retry: true });
+    } finally {
+      this.workspaceCall = undefined;
+      this.refreshWorkspaceWaits();
+    }
+  }
+
+  private async readPreviews(request: PreviewRequest) {
+    const { filename, range, deadline } = request;
+    this.workspaceCall = request;
+    try {
+      const window = await androidAgent<AndroidPreviewWindow>('preview', {
+        path: this.workspace, file: filename, ...range, deadline
+      });
+      if (this.pendingPreview === request && Date.now() < deadline) {
+        this.pendingPreview = undefined;
+        this.finishPreview(request, { window });
+      }
+    } catch (error) {
+      if (this.pendingPreview === request && Date.now() < deadline) {
+        this.pendingPreview = undefined;
+        const message = errorMessage(error);
+        this.finishPreview(request, message.includes(workspaceBusyError) ? { wait: 'blocked' }
+          : { error: message || 'Android could not read the file.' });
+      }
+    } finally {
+      this.workspaceCall = undefined;
+      this.refreshWorkspaceWaits();
+    }
   }
 
   private key(run: Run) {
@@ -1180,7 +1276,7 @@ export class AndroidProviderTransport implements ChatTransport {
       reject('Android provider chat accepts up to 65,000 characters of plain text.');
       return;
     }
-    if (this.workspaceBusy || this.recovering || this.storageError) {
+    if (this.workspaceStatus.busy || this.recovering || this.storageError) {
       reject(this.storageError || (this.recovering ? this.cleanupNotice || 'Wait for Android run cleanup before sending.'
         : 'Wait for the folder to finish opening before sending.'));
       return;
@@ -1446,6 +1542,7 @@ Continue the requested task with exactly one fenced JSON action.`;
         }
         break;
       case 'get_android_execution_state':
+        this.refreshWorkspaceWaits();
         if (this.recovering) void this.recover();
         else this.resumeRun();
         this.sendState();
@@ -1485,6 +1582,7 @@ Continue the requested task with exactly one fenced JSON action.`;
         void this.sendPrompt(action);
         break;
       case 'pick_folder':
+      case 'retry_folder':
       case 'close_folder':
         void this.changeWorkspace(action);
         break;

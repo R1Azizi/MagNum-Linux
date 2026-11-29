@@ -223,6 +223,7 @@ test('built compact Android UI preserves review and supports bounded file previe
       }]));
     }
     window.previewCalls = [];
+    window.inspectionCalls = [];
     const previewText = 'é😀'.repeat(1666) + 'éé'; // 10,000 UTF-8 bytes
     const windowResult = (text, stop = 'eof', nextLine = null, nextColumn = null, scannedBytes = 8192) =>
       ({ text, stop, nextLine, nextColumn, scannedBytes });
@@ -292,12 +293,15 @@ test('built compact Android UI preserves review and supports bounded file previe
         if (command === 'plugin:android-provider|android_agent') {
           switch (request.action) {
             case 'capabilities': return { tools: [{ action: 'execute_command', description: 'Run Lua', args: '{}' }, { action: 'patch_file', args: '{}' }] };
-            case 'pick_folder': return { path: window.pickOther ? other : folder };
-            case 'inspect': return {
-              name: request.path === folder ? 'fixture-project' : 'fixture-other', truncated: true,
-              tree: ['large.txt', 'empty.txt', 'ceiling.txt', 'slow.txt', 'test.lua']
-                .map(name => ({ name, relPath: name, isDir: false }))
-            };
+            case 'pick_folder': return { path: window.pickOther ? other : folder, flags: 3 };
+            case 'inspect':
+              window.inspectionCalls.push(request);
+              if (window.holdInspection) return new Promise((_, reject) => { window.failInspection = reject; });
+              return {
+                name: request.path === folder ? 'fixture-project' : 'fixture-other', truncated: true,
+                tree: ['large.txt', 'empty.txt', 'ceiling.txt', 'slow.txt', 'test.lua']
+                  .map(name => ({ name, relPath: name, isDir: false }))
+              };
             case 'preview': {
               window.previewCalls.push(request);
               if (request.file === 'slow.txt') {
@@ -377,6 +381,12 @@ test('built compact Android UI preserves review and supports bounded file previe
     await ui.locator('.session-row').getByText(title, { exact: true }).click();
   };
   const resume = () => ui.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+  const expireWorkspaceWait = () => ui.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now() + 16_000;
+    window.dispatchEvent(new Event('pageshow'));
+    window.restoreClock = () => { Date.now = now; };
+  });
   await composer.fill('آزمایش پروژه');
   await send.click();
   await ui.waitForFunction(() => !window.dropAndroidReview);
@@ -413,12 +423,27 @@ test('built compact Android UI preserves review and supports bounded file previe
 
   await selectChat('Other saved chat');
   await ui.locator('main').getByText('Other chat message', { exact: true }).first().waitFor();
-  await ui.evaluate(() => { window.pickOther = true; });
-  await ui.getByRole('button', { name: 'فایل', exact: true }).click();
-  await ui.locator('.dropdown-item').getByText('باز کردن پوشه', { exact: true }).click();
-  await workspace.getByText('fixture-other', { exact: true }).waitFor();
   await reviewEntry.click();
   await target.waitFor();
+  const runBeforeWait = await ui.evaluate(() => sessionStorage.getItem('nativeRun'));
+  await ui.evaluate(() => { window.pickOther = true; window.holdInspection = true; });
+  await ui.getByRole('button', { name: 'فایل', exact: true }).click();
+  await ui.locator('.dropdown-item').getByText('باز کردن پوشه', { exact: true }).click();
+  await ui.waitForFunction(() => Boolean(window.failInspection));
+  await expireWorkspaceWait();
+  await workspace.getByRole('alert').filter({ hasText: 'مهلت انتظار' }).waitFor({ state: 'attached' });
+  assert.ok(await target.isVisible());
+  assert.equal(await workspace.getByText('fixture-project', { exact: true }).count(), 1);
+  const retryFolder = workspace.getByRole('button', { name: 'تلاش دوباره برای دسترسی به پوشه' });
+  // The drawer covers the workspace controls in compact mode.
+  await retryFolder.evaluate(button => button.click());
+  await workspace.getByRole('alert').filter({ hasText: 'درخواست قبلی' }).waitFor({ state: 'attached' });
+  assert.equal(await ui.evaluate(() => window.inspectionCalls.length), 2);
+  await ui.evaluate(() => { window.holdInspection = false; window.failInspection('Late inspection failure'); window.restoreClock(); });
+  await retryFolder.evaluate(button => button.click());
+  await workspace.getByText('fixture-other', { exact: true }).waitFor({ state: 'attached' });
+  assert.ok(await target.isVisible());
+  assert.equal(await ui.evaluate(() => sessionStorage.getItem('nativeRun')), runBeforeWait);
   await ui.getByText('content://fixture/project', { exact: true }).waitFor();
   await ui.getByRole('button', { name: 'اجرا', exact: true }).click();
   await ui.getByText('Android terminal output', { exact: true }).waitFor();
@@ -501,9 +526,17 @@ test('built compact Android UI preserves review and supports bounded file previe
   await ui.evaluate(() => { window.updated = false; });
 
   await file('slow.txt').click();
-  await ui.waitForFunction(() => Boolean(window.finishSlow));
+  await ui.waitForFunction(() => window.previewCalls.at(-1)?.file === 'slow.txt');
+  const callsWhileBlocked = await ui.evaluate(() => window.previewCalls.length);
   await file('empty.txt').click();
-  await ui.evaluate(() => window.finishSlow(false));
+  await expireWorkspaceWait();
+  await preview.getByRole('alert').filter({ hasText: 'مهلت انتظار' }).waitFor();
+  const retryPreview = preview.getByRole('button', { name: 'تلاش دوباره', exact: true });
+  await retryPreview.click();
+  await preview.getByRole('alert').filter({ hasText: 'درخواست قبلی' }).waitFor();
+  assert.equal(await ui.evaluate(() => window.previewCalls.length), callsWhileBlocked);
+  await ui.evaluate(() => { window.finishSlow(false); window.restoreClock(); });
+  await retryPreview.click();
   await preview.getByText('فایل خالی است').waitFor();
   assert.equal(await preview.getByRole('alert').count(), 0);
   assert.equal(await text.textContent(), '');

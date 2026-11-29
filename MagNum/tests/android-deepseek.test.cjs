@@ -858,13 +858,16 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
 test('Android preview IPC coalesces slow reads and scopes replies to the selected folder generation', async t => {
   const { setImmediate: flush } = require('node:timers/promises');
   const { AndroidProviderTransport } = await import('../src/hooks/androidProviderTransport.ts');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 3_000_000 });
   const a = 'content://fixture/a', b = 'content://fixture/b';
-  let picked = a;
+  let picked = a, heldFolder, heldPicker;
+  const inspections = [], picks = [];
   const reads = [], events = [];
   const saved = new Map([['magnum_android_workspace', a]]);
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
     getItem: key => saved.get(key) ?? null,
-    setItem: (key, value) => saved.set(key, value)
+    setItem: (key, value) => saved.set(key, value),
+    removeItem: key => saved.delete(key)
   } });
   globalThis.window = { __TAURI_INTERNALS__: {
     transformCallback: () => 1,
@@ -876,8 +879,12 @@ test('Android preview IPC coalesces slow reads and scopes replies to the selecte
       switch (request.action) {
         case 'status': return { phase: 'released' };
         case 'capabilities': return { tools: [] };
-        case 'inspect': return { name: request.path.at(-1), tree: [], truncated: request.path === a };
-        case 'pick_folder': return { path: picked };
+        case 'inspect':
+          inspections.push(request);
+          return heldFolder?.promise ?? { name: request.path.at(-1), tree: [], truncated: request.path === a };
+        case 'pick_folder':
+          picks.push(picked);
+          return heldPicker?.promise ?? { path: picked, flags: 3 };
         case 'preview': {
           const deferred = Promise.withResolvers();
           reads.push({ request, ...deferred });
@@ -905,41 +912,124 @@ test('Android preview IPC coalesces slow reads and scopes replies to the selecte
   const pick = async path => { picked = path; send('pick_folder'); await flush(); };
   const eof = { text: '😀\n', stop: 'eof', nextLine: null, nextColumn: null, scannedBytes: 10003 };
 
+  const status = () => events.findLast(event => event.event === 'android_workspace_status');
+  const advance = async ms => { t.mock.timers.tick(ms); await flush(); };
+
+  heldFolder = Promise.withResolvers();
   await flush();
+  assert.equal(status().busy, true);
+  await advance(120_000);
+  assert.equal(status().wait, 'timeout');
+  assert.equal(status().busy, false);
+  assert.equal(workspace(), undefined);
+  assert.equal(saved.get('magnum_android_workspace'), a);
+  for (let i = 0; i < 5; i++) {
+    send('retry_folder');
+    send('pick_folder');
+    send('get_android_execution_state');
+  }
+  assert.equal(inspections.length, 1);
+  assert.deepEqual(picks, []);
+  assert.equal(status().wait, 'blocked');
+  heldFolder.resolve({ name: 'Late restore', tree: [] });
+  heldFolder = undefined;
+  await flush();
+  assert.equal(workspace(), undefined);
+  send('retry_folder');
+  await flush();
+  assert.equal(inspections.length, 2);
   const original = workspace().workspaceGeneration;
+  assert.equal(original, 1);
   assert.equal(workspace().truncated, true);
+
   select('same.txt', 'old');
-  await pick(b);
-  assert.equal(workspace().path, b);
-  select('same.txt', 'middle');
-  await pick(a);
-  assert.equal(workspace().path, a);
-  assert.notEqual(workspace().workspaceGeneration, original);
-  select('same.txt', 'stale request', first, original);
   select('other.txt', 'superseded');
-  select('same.txt', 'latest', next);
+  select('latest.txt', 'latest-wait');
+  await advance(120_000);
+  assert.deepEqual(replies().map(event => [event.requestId, event.wait]), [['latest-wait', 'timeout']]);
+  for (let i = 0; i < 5; i++) {
+    select('latest.txt', `retry-${i}`);
+    send('pick_folder');
+    send('get_android_execution_state');
+  }
+  assert.equal(replies().at(-1).wait, 'blocked');
   assert.equal(reads.length, 1);
+  assert.equal(inspections.length, 2);
+  assert.deepEqual(picks, []);
+  assert.equal(workspace().workspaceGeneration, original);
+  const replyCount = replies().length;
   reads[0].reject(new Error('stale provider error'));
   await flush();
-  assert.deepEqual(replies(), []);
-  assert.equal(reads.length, 2);
-  assert.deepEqual(reads[1].request, { action: 'preview', path: a, file: 'same.txt', ...next });
+  assert.equal(replies().length, replyCount);
+  assert.equal(reads.length, 1);
+
+  select('same.txt', 'first-after-retry');
+  select('other.txt', 'coalesced');
+  select('same.txt', 'latest', next);
   reads[1].resolve(eof);
   await flush();
-  assert.deepEqual(replies(), [{
+  assert.equal(replies().length, replyCount);
+  assert.equal(reads.length, 3);
+  const { deadline, ...request } = reads[2].request;
+  assert.equal(deadline, Date.now() + 15_000);
+  assert.deepEqual(request, { action: 'preview', path: a, file: 'same.txt', ...next });
+  reads[2].resolve(eof);
+  await flush();
+  assert.deepEqual(replies().at(-1), {
     event: 'android_file_preview', filename: 'same.txt', requestId: 'latest',
-    workspaceGeneration: workspace().workspaceGeneration, window: eof
-  }]);
+    workspaceGeneration: original, window: eof
+  });
 
+  heldPicker = Promise.withResolvers();
+  heldFolder = Promise.withResolvers();
+  send('pick_folder');
+  await advance(120_000);
+  assert.equal(status().picking, true);
+  assert.equal(inspections.length, 2);
+  send('pick_folder');
+  assert.equal(picks.length, 1);
+  heldPicker.resolve({ path: b, flags: 3 });
+  heldPicker = undefined;
+  await flush();
+  assert.equal(inspections.at(-1).flags, 3);
+  await advance(15_000);
+  assert.equal(status().wait, 'timeout');
+  assert.equal(workspace().path, a);
+  assert.equal(workspace().workspaceGeneration, original);
+  send('retry_folder');
+  select('same.txt', 'blocked-by-folder');
+  assert.equal(replies().at(-1).wait, 'blocked');
+  assert.equal(inspections.length, 3);
+  assert.equal(reads.length, 3);
+  heldFolder.reject('Late folder error');
+  heldFolder = undefined;
+  await flush();
+  assert.equal(status().wait, 'blocked');
+  assert.equal(events.some(event => event.message === 'Late folder error'), false);
+  send('retry_folder');
+  await flush();
+  assert.equal(workspace().path, b);
+  assert.equal(workspace().workspaceGeneration, original + 1);
+  select('same.txt', 'stale generation', first, original);
+  assert.equal(reads.length, 3);
   select('same.txt', 'revoked');
-  reads[2].reject('Folder access was lost. Open the folder again in Android’s picker.');
+  reads[3].reject('Folder access was lost. Open the folder again in Android’s picker.');
   await flush();
   assert.match(replies().at(-1).error, /Folder access was lost/);
-  const revoked = workspace().workspaceGeneration;
   await pick(a);
-  assert.notEqual(workspace().workspaceGeneration, revoked);
+  assert.equal(workspace().workspaceGeneration, original + 2);
   select('same.txt', 'reselected');
-  reads[3].resolve(eof);
+  reads[4].resolve(eof);
   await flush();
   assert.equal(replies().at(-1).requestId, 'reselected');
+
+  heldFolder = Promise.withResolvers();
+  await pick(b);
+  send('close_folder');
+  assert.equal(workspace().path, '');
+  const closed = workspace();
+  heldFolder.resolve({ name: 'Superseded by Close', tree: [] });
+  await flush();
+  assert.equal(workspace(), closed);
+  assert.equal(saved.get('magnum_android_workspace'), '');
 });

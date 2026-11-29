@@ -23,11 +23,16 @@ pub struct DocumentWorkspace<R: Runtime> {
     pub uri: String,
     pub mobile: PluginHandle<R>,
     pub guard: Option<DispatchGuard>,
+    pub ui_deadline: Option<u64>,
 }
 
 impl<R: Runtime> DocumentWorkspace<R> {
-    pub fn inspect(&self) -> Result<Value, String> {
-        let result = self.call("list", ".", json!({ "depth": 10, "limit": 800 }))?;
+    pub fn inspect(&self, flags: Option<i32>) -> Result<Value, String> {
+        let mut args = json!({ "depth": 10, "limit": 800 });
+        if let Some(flags) = flags {
+            args["selectionFlags"] = flags.into();
+        }
+        let result = self.call("list", ".", args)?;
         Ok(json!({
             "tree": result["entries"],
             "name": result["name"],
@@ -41,6 +46,11 @@ impl<R: Runtime> DocumentWorkspace<R> {
                 return Err("The Android workspace operation stopped or expired.".into());
             }
             args["deadline"] = guard.deadline.into();
+        } else {
+            args["uiRequest"] = true.into();
+            if let Some(deadline) = self.ui_deadline {
+                args["deadline"] = deadline.into();
+            }
         }
         args["operation"] = operation.into();
         args["uri"] = self.uri.as_str().into();
