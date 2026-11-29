@@ -96,7 +96,7 @@ export default function App() {
   }, [autoApplyPatch]);
   const [requireCommandApproval, setRequireCommandApproval] = useState<boolean>(() => {
     const saved = localStorage.getItem('magnum_cmdapproval');
-    return saved === null ? true : saved === '1'; 
+    return saved === null ? false : saved === '1';
   });
   useEffect(() => {
     localStorage.setItem('magnum_cmdapproval', requireCommandApproval ? '1' : '0');
@@ -299,30 +299,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
         </div>
       )}
 
-      {isSettingsOpen ? (
-        <SettingsView
-          defaultProvider={defaultProvider}
-          onDefaultProviderChange={handleDefaultProviderChange}
-          geminiThinking={geminiThinking}
-          onGeminiThinkingChange={setGeminiThinking}
-          chatgptThink={chatgptThink}
-          onChatgptThinkChange={setChatgptThink}
-          currentLang={language}
-          onLanguageChange={handleLanguageChange}
-          currentTheme={theme}
-          onThemeChange={setTheme}
-          isDeepThink={isDeepThink}
-          onDeepThinkChange={setDeepThink}
-          autoApplyPatch={autoApplyPatch}
-          onToggleAutoPatch={() => setAutoApplyPatch(!autoApplyPatch)}
-          requireCommandApproval={requireCommandApproval}
-          onToggleCommandApproval={() => setRequireCommandApproval(!requireCommandApproval)}
-          onClose={() => setIsSettingsOpen(false)}
-           onRunDiagnostic={() => sendAction('diagnose')}
-           diagnosticResult={diagnosticResult}
-         />
-      ) : (
-        <div style={{ display: 'flex', flex: 1, overflow: 'hidden', minHeight: 0, position: 'relative' }}>
+      <div style={{ display: 'flex', flex: 1, overflow: 'hidden', minHeight: 0, position: 'relative' }}>
           {drawerOpen && <button className="drawer-backdrop" aria-label={t.closeDrawer} onClick={closeDrawer} />}
           {isSidebarOpen && (
             <LeftSidebar
@@ -351,7 +328,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
             />
           )}
 
-          <main inert={drawerOpen || undefined} style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--bg-secondary)', overflow: 'hidden', position: 'relative' }}>
+          <main inert={(drawerOpen || isSettingsOpen) || undefined} style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: 'var(--bg-secondary)', overflow: 'hidden', position: 'relative' }}>
             {!compactLayout && !isSidebarOpen && <button onClick={newChat} disabled={isRunning}>{t.newChat}</button>}
             {isAndroid && (
               <section className="mobile-provider-status" dir={language === 'fa' ? 'rtl' : 'ltr'} aria-label={t.providerConnection}>
@@ -549,8 +526,32 @@ isRunning={isRunning}
             onTerminalInterrupt={sendTerminalInterrupt}
             onTerminalRestart={sendTerminalRestart}
           />
+          {isSettingsOpen && (
+            <div style={{ position: 'absolute', inset: 0, zIndex: 200, background: 'var(--bg-primary)', display: 'flex', flexDirection: 'column' }}>
+              <SettingsView
+                defaultProvider={defaultProvider}
+                onDefaultProviderChange={handleDefaultProviderChange}
+                geminiThinking={geminiThinking}
+                onGeminiThinkingChange={setGeminiThinking}
+                chatgptThink={chatgptThink}
+                onChatgptThinkChange={setChatgptThink}
+                currentLang={language}
+                onLanguageChange={handleLanguageChange}
+                currentTheme={theme}
+                onThemeChange={setTheme}
+                isDeepThink={isDeepThink}
+                onDeepThinkChange={setDeepThink}
+                autoApplyPatch={autoApplyPatch}
+                onToggleAutoPatch={() => setAutoApplyPatch(!autoApplyPatch)}
+                requireCommandApproval={requireCommandApproval}
+                onToggleCommandApproval={() => setRequireCommandApproval(!requireCommandApproval)}
+                onClose={() => setIsSettingsOpen(false)}
+                onRunDiagnostic={() => sendAction('diagnose')}
+                diagnosticResult={diagnosticResult}
+              />
+            </div>
+          )}
         </div>
-      )}
 
       <FilterModal
         isOpen={isFilterModalOpen}

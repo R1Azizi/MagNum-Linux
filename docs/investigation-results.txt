@@ -1,0 +1,70 @@
+M01 decision: Proceed with an M02 device spike for one PDF plus a text prompt in Android’s DeepSeek chat-only mode. Android’s system picker and native staging are feasible. Shipping is gated on proving that the installed provider WebView can receive the selected file with its existing access restrictions, report upload readiness, and confirm that the file was included in the submitted turn. Keep image uploads and attachment-only sends disabled until each has its own evidence.
+
+## Base and confirmed behavior
+
+I audited integration/android-0.2.2 at 4e3e781e8ef18d72c15d65c882f27ad09b9d7a58. The magnum-integration working directory was on A01 at descendant fc3d08d1464f7c69ee144bf2a9323e1db24155f4, with an existing untracked handoff document. I read the exact integration commit through Git and ran fixtures from a disposable archive. No application files or checkout state changed.
+
+| Files inspected | Behavior at 4e3e781 |
+|---|---|
+| components/chat/{EmptyState,ChatInputBar}.tsx, components/shared/AttachmentViews.tsx, utils/attachmentStaging.ts, hooks/useMagNumSocket.ts | Both Android composers hide file selection and gate paste and drop. Desktop reads files as data URLs, with UI limits of 10 files and 300 MiB total, and stages them by provider. Both composers clear their local input after calling the send callback. The shared preview can render filename and size with metadata alone. Images need a byte source for thumbnails and viewing. |
+| resources/backend/{server,browser-driver,chatgpt-driver,gemini-driver}.js and session-store.js | Desktop decodes and stages bytes, can upload as soon as a provider is connected, then moves files into session storage and records attachment metadata in message history. DeepSeek and ChatGPT use Playwright file inputs and best-effort filename checks. Gemini checks media chips and token counts, but can continue after a readiness timeout. Drivers can log or swallow errors, and the server can mark an upload complete after a driver returns. Desktop history records what MagNum associated with the turn. It cannot establish provider acceptance on its own. |
+| hooks/androidProviderTransport.ts, android-provider/src/lib.rs, ProviderPlugin.kt, magnum-deepseek.js | Android rejects attachments and empty prompts and ignores desktop staging actions. The Rust bridge is restricted to the main app WebView. Kotlin owns a separate provider WebView, restricts top-level navigation and script evaluation to https://chat.deepseek.com, and disables file and content access. It has a workspace folder picker and no attachment chooser. The page driver checks the conversation path before filling and clicking. submitted means the click was dispatched. Android saves the text message to local history at that point and learns a new provider conversation path during polling. |
+| App.tsx, MessageList.tsx, types/index.ts, DocumentWorkspace.kt, Android capability and Gradle configuration | Composer state can reset on remount or chat change. MessageList already supports attachment metadata. Workspace selection uses a separately persisted tree grant. The Android provider module sets minSdk = 24, so picker availability and fallback matter. |
+
+## Feasibility by category
+
+| Category | Decision |
+|---|---|
+| Workspace references | Keep these in the existing folder and agent flow. A reference identifies a workspace resource the agent may read under its granted scope. Selecting a workspace grants no consent to upload its files. Keep uploaded files out of workspace-agent mode for the first release. |
+| Uploaded documents through Files | First candidate. Use single-select ACTION_OPEN_DOCUMENT with CATEGORY_OPENABLE, initially for one nonempty PDF up to 5 MiB, plus a nonblank prompt. This is a proposed MagNum cap. SAF supports local and cloud document providers. Cloud reads may be slow, fail, or return unknown size, so enforce limits on bytes read and surface timeout, offline, and reselect outcomes. Android Storage Access Framework (https://developer.android.com/training/data-storage/shared/documents-files) |
+| Images through Photos | Feasible to select with the image-only Android Photo Picker and an image-filtered Files fallback. Enable separately after JPEG and PNG pass the same delivery and acknowledgement tests. Use an image with text and a separate visual-only detail to establish whether the tested provider mode performs OCR, visual interpretation, or both. Android Photo Picker (https://developer.android.com/training/data-storage/shared/photo-picker) |
+| Attachment-only sends | Require text for the first release. A later release needs evidence that an empty composer can submit a file and that the provider saves the resulting turn. Preserve the draft and ask for text when the provider requires it. |
+| Thumbnails, reopening, clipboard, camera, Android Share | All can follow independently. Thumbnails need a bounded, app-local preview. Reopening needs explicit retention or a provider-backed source. Clipboard, camera, and Share are separate intake paths that can reuse native validation and draft staging, with an explicit Send in MagNum. None is required for filename-only document history. |
+
+DeepSeek’s November 13, 2026 release notes confirm file input in DeepSeek Chat, including the web version, and describe PDF, Office, and image inputs. The API’s Files documentation describes a separate credentialed interface. Its formats, limits, and ready-file contract do not establish the embedded web composer’s behavior. The public chat URL returned HTTP 403 to the research fetch. No authenticated provider test ran. DeepSeek release notes (https://api-docs.deepseek.com/updates/) · DeepSeek Files API (https://api-docs.deepseek.com/guides/files_api/)
+
+## Recommended boundary and acceptance criteria
+
+1. Pick locally. From either composer, the user opens Files and selects one document. Native Android reads the temporary content:// grant on a worker, validates type and actual bytes, and atomically stages the bounded copy in app-private storage. Treat the display name, MIME type, and reported size as hints. Return a typed outcome and, on success, an opaque draft-scoped ID with name, MIME, and measured size. Keep source URIs and bytes out of React IPC, history, and logs. Picker cancellation preserves the previous draft. A cloud read that fails or exceeds the cap leaves no partial copy. The staged copy allows retry without persisting the source grant.
+2. Upload on explicit Send. Bind the attachment ID to the draft, request ID, local session or new-chat intent, expected DeepSeek path, and provider view generation. Recheck sign-in, challenge, busy state, path, and view ownership before file delivery and again before submission. Spike WebChromeClient.onShowFileChooser against the real provider file input. Fulfill only the single expected chooser request for the active send, using a validated app-owned staged resource, and resolve it exactly once. A trusted top-level URL alone does not identify the frame that requested the chooser. Verify requester isolation and URI delivery with the existing file and content restrictions. If this route requires broader access or cannot be bound safely, keep the feature gated. Keep cookies and session tokens in the provider WebView. Android file chooser contract (https://developer.android.com/reference/android/webkit/WebChromeClient#onShowFileChooser(android.webkit.WebView,android.webkit.ValueCallback%3Candroid.net.Uri%5B%5D%3E,android.webkit.WebChromeClient.FileChooserParams)) · Android WebView settings (https://developer.android.com/reference/android/webkit/WebSettings)
+3. Require two acknowledgements. Wait for a verified provider signal that this specific file is ready, with explicit rejection and timeout handling. Then require evidence that the new user turn in the intended conversation includes the attachment. A filename chip, enabled Send button, click result, or later assistant reply alone is insufficient. Pre-submit failure leaves text and file available for retry and sends no text-only fallback. If the click may have succeeded, reconcile against the same provider conversation before permitting a resend. Cancel clears the pending chooser and provider composer state where possible. Local deletion cannot recall bytes already transferred to DeepSeek.
+4. Keep drafts and history distinct. Own drafts above both composers and key them by chat or new-chat draft. Persist text and the minimal staged-file manifest through remount, activity recreation, and restart, with an explicit reselect state if a copy is missing or expired. Consume the draft on confirmed submission. Save filename, type, and size on the confirmed user message, then remove staged bytes. Clean up on removal and discard, and reclaim expired, partial, or orphaned copies on startup under a bounded quota. Retain metadata when reopening history.
+
+## Verification and test matrix
+
+| Check | Result or required device evidence |
+|---|---|
+| Base and source | git status --short --branch, git rev-parse integration/android-0.2.2 HEAD, and git merge-base --is-ancestor 4e3e781 HEAD verified the ref and descendant. git show and git grep reads were pinned to the base. |
+| Existing fixtures | From a git archive 4e3e781 scratch copy, node --test --test-concurrency=1 --test-isolation=none tests/android-deepseek.test.cjs passed 2/2, with no skips, on Node 26.13.1 and desktop Chromium 157.0.8103.78. The sandboxed Chromium launch failed on a socket permission and passed on the approved rerun. These fixtures cover simulated DOM and IPC behavior. |
+| Baseline attachment rejection | A disposable node --input-type=module probe mocked a ready native transport. Text plus file and file only both produced rejection. Staging made no native call, and neither request wrote history. |
+| Device availability | /home/arwan/.local/opt/android-sdk/platform-tools/adb devices -l returned an empty list after an approved rerun. Android version, WebView package/version, and authenticated provider context were unavailable. All installed-app picker and upload cases below were skipped. |
+| Selection and cancellation | On current ARM64 Android and an older supported configuration, exercise both composers, Back/cancel, local PDF selection, cloud PDF selection, expired grant, offline cloud read, and rotation. Verify draft preservation, no network upload on selection, and no residue after cancellation. |
+| Validation and failure | Use a small PDF with unique disposable text, an unsupported file with a misleading extension, an oversized stream with unknown size, and a second selection. Force network loss during upload. Verify explicit failure, intact draft, no text-only turn, and a retry that produces exactly one provider turn. |
+| Readiness, isolation, and history | Test signed-out, challenge, busy, wrong conversation, cross-frame or stale chooser request, renderer recreation, delayed processing, and submission with lost acknowledgement. After a successful send, verify the file on the provider turn, ask for the fixture text, then reopen MagNum and check metadata and cleanup. Repeat separately for images and attachment-only sends before enabling them. |
+
+Handoff to M02: Coordinate send ownership and draft recovery with A01 and L02. Start with an installed-build probe in the actual provider WebView using a user-authorized account and disposable files. Record APK commit, Android release/API level, device ABI, active WebView package/version, provider sign-in method, locale, visible model and mode, and whether each test used a new or existing chat. The remaining gates are chooser delivery with unchanged restrictions, the provider’s accepted file types by mode, reliable upload-ready and submitted-turn signals, and cleanup or reconciliation after cancellation and interruption. The one-PDF limit and chat-only scope are recommended starting decisions, pending that evidence
+
+
+
+
+
+
+
+
+
+
+
+
+Completed the read-only L01 investigation at integration/android-0.2.2 (4e3e781). I tested A01 separately at fc3d08d. The integration branch still points to the base. Evidence matrix, reproduction commands, and L02 plan
+
+- Conversation ownership can drift. The actual DeepSeek driver accepted a reply from chat B after provider-side navigation during a run in chat A. The transport then saved B’s provider path on A’s local record. Ordinary in-app chat switching preserved the original reply destination, but returning to the running chat did not restore an unchanged partial stream.
+- Lost acknowledgements hide uncertainty. An accepted submit with a lost acknowledgement removed the optimistic prompt and left no new local chat. A lost native mutation acknowledgement let the agent send another follow-up. A stalled mutation kept the native slot occupied after Stop. A01 recovers a waiting review, but owner loss after approval can still leave the original slot occupied.
+- History can appear saved and disappear on reload. A 500-message Chromium fixture hit quota on the final reply. The reply appeared in the UI and disappeared after reload. A01 activity showed the run as completed despite the missing reply.
+
+For L02, prioritize pinning provider turns to their original conversation, recording submission and mutation outcomes durably, and gating new workspace runs on confirmed native cleanup. An ambiguous operation should interrupt the agent loop without replay. Reuse desktop’s paged history and interruption contracts while preserving Android’s independent chat selection, SAF grants, and A01 approval boundaries.
+
+Fresh frontend builds passed the driver and UI fixtures on both revisions, with 4 tests at base and 5 on A01. All 13 desktop comparison tests passed. ADB saw no device, so native backgrounding, recreation, renderer loss, process death, and same-key upgrade remain unverified. The report includes ARM64 steps and the checks to repeat after A01 integrates. No application source or release signing changes were made.
+
+
+
+

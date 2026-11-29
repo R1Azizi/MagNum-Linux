@@ -15,6 +15,7 @@ import {
   Plug
 } from 'lucide-react';
 import { Language, translations } from '../../i18n/translations';
+import { isAndroid } from '../../utils/platform';
 import { alertDialog } from '../modals/AppDialog';
 import { NethersLogo } from '../shared/NethersLogo';
 import { ModelsSettings } from './ModelsSettings';
@@ -65,6 +66,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [activeCategory, setActiveCategory] = useState<'browser' | 'general' | 'appearance' | 'models' | 'agents' | 'integrations'>('browser');
   const [searchQuery, setSearchQuery] = useState('');
+  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches);
+  React.useEffect(() => {
+    const q = window.matchMedia('(max-width: 760px)');
+    const on = () => setNarrow(q.matches);
+    q.addEventListener('change', on);
+    return () => q.removeEventListener('change', on);
+  }, []);
+  const compact = isAndroid || narrow;
   
   const [browserProtection, setBrowserProtection] = useState(false);
   const [openLocalhost, setOpenLocalhost] = useState(true);
@@ -78,6 +87,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       dir={currentLang === 'fa' ? 'rtl' : 'ltr'}
       style={{
       display: 'flex',
+      flexDirection: compact ? 'column' : 'row',
       height: '100%',
       width: '100%',
       background: 'var(--bg-primary)',
@@ -86,14 +96,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }}>
       
       <aside style={{
-        width: '260px',
-        minWidth: '260px',
-        borderInlineEnd: '1px solid var(--border-subtle)',
+        width: compact ? '100%' : '260px',
+        minWidth: compact ? 0 : '260px',
+        maxHeight: compact ? '45vh' : undefined,
+        borderInlineEnd: compact ? 'none' : '1px solid var(--border-subtle)',
+        borderBottom: compact ? '1px solid var(--border-subtle)' : 'none',
         background: 'var(--bg-topbar)',
         display: 'flex',
         flexDirection: 'column',
         padding: '12px 10px',
-        gap: '12px'
+        gap: '12px',
+        flexShrink: 0
       }}>
         <button
           onClick={onClose}
@@ -323,12 +336,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <main style={{
         flex: 1,
+        minWidth: 0,
         overflowY: 'auto',
-        padding: '30px 48px',
+        padding: compact ? '16px' : '30px 48px',
         display: 'flex',
         flexDirection: 'column',
-        gap: '24px',
-        maxWidth: '850px'
+        gap: compact ? '16px' : '24px',
+        width: '100%',
+        maxWidth: compact ? '100%' : '850px'
       }}>
         
         {activeCategory === 'browser' && (
