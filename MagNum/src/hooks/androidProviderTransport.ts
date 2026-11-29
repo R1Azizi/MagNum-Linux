@@ -17,7 +17,7 @@ type Session = AndroidSession;
 type ProviderDocument = Omit<AndroidTurnBinding, 'turnId'>;
 type BrowserState = Partial<AndroidTurnBinding> & {
   state: string; detail?: string; busy?: boolean; text?: string; code?: string; rawText?: string;
-  presented?: boolean; observed?: boolean; adopted?: boolean;
+  presented?: boolean; observed?: boolean; adopted?: boolean; pendingBinding?: boolean;
 };
 type NativeStatus = { phase: 'released' | 'active' | 'preparing' | 'busy' | 'stop_requested' | 'settling'; runId?: string; ownerId?: string };
 type Action = {
@@ -70,6 +70,7 @@ type Run = {
   partial?: string;
   saved: { messages: number; edits: number; events: number };
   turn?: AndroidTurnBinding;
+  pendingPath?: string;
   conversation: ProviderDocument;
   providerPending: boolean;
   status: string;
@@ -925,10 +926,19 @@ export class AndroidProviderTransport implements ChatTransport {
     const turn = run.turn!;
     if (!this.bindingMatches(result, turn)) throw new Error('The original DeepSeek page or turn changed.');
     let adopted: string | undefined;
-    if (!this.sameRoute(result, turn)) {
+    if (result.pendingBinding || run.pendingPath || !this.sameRoute(result, turn)) {
       if (run.conversation.path !== turn.path || !newPath(turn.path) || session.path ||
-          !result.observed || !result.adopted || !result.path || !conversationPath.test(result.path) ||
-          Number(result.routeId) !== Number(turn.routeId) + 1) {
+          !result.path || !conversationPath.test(result.path) ||
+          result.routeId !== String(Number(turn.routeId) + 1) ||
+          (run.pendingPath && run.pendingPath !== result.path)) {
+        throw new Error('The original DeepSeek conversation changed. The run was interrupted.');
+      }
+      if (result.pendingBinding && !result.observed && !result.adopted &&
+          (result.state === 'clicked' || result.state === 'waiting')) {
+        run.pendingPath = result.path;
+        return;
+      }
+      if (result.pendingBinding || !result.observed || !result.adopted) {
         throw new Error('The original DeepSeek conversation changed. The run was interrupted.');
       }
       adopted = result.path;
@@ -942,6 +952,7 @@ export class AndroidProviderTransport implements ChatTransport {
       effect: { ...effect, outcome: 'observed' },
       promptStatus: firstTurn ? 'observed' : run.checkpoint.promptStatus
     });
+    run.pendingPath = undefined;
     run.turn = run.conversation = next;
     Object.assign(session, this.sessionFor(run.checkpoint, session));
     if (this.selectedId === session.id) this.current = session;
@@ -986,7 +997,7 @@ export class AndroidProviderTransport implements ChatTransport {
         this.assertLive(run, deadline);
       }
       run.providerPending = true;
-      const response = await this.turnCall(run, 'submit', turn, deadline);
+      const response = await this.turnCall(run, 'submit', turn, deadline, { turnDeadline: deadline });
       if (response.state === 'clicked') {
         await this.observeSubmission(run, session, response);
         this.assertLive(run, deadline);

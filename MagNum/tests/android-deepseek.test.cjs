@@ -539,6 +539,7 @@ test('actual Android driver rejects same-document path drift and binds a single 
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
+  await page.clock.install();
   await page.route('https://chat.deepseek.com/**', route => route.fulfill({
     contentType: 'text/html',
     body: `<!doctype html><main></main>
@@ -557,10 +558,33 @@ test('actual Android driver rejects same-document path drift and binds a single 
           node.textContent = text;
           main.append(node);
         };
+        window.appendVirtualUser = text => {
+          const item = document.createElement('div');
+          item.setAttribute('data-virtual-list-item-key', '-1');
+          const message = document.createElement('div');
+          message.className = 'ds-message d29f3d7d';
+          const content = document.createElement('div');
+          content.className = 'ds-collapsible-text fbb737a4';
+          content.style.whiteSpace = 'pre-wrap';
+          content.textContent = text;
+          message.append(content);
+          item.append(message);
+          main.append(item);
+        };
+        window.completeTurn = (id, prompt, parent = null) => {
+          const request = new XMLHttpRequest();
+          request.open('POST', '/api/v0/chat/completion');
+          request.send(JSON.stringify({ chat_session_id: id, parent_message_id: parent, prompt }));
+        };
         composer.oninput = () => { send.disabled = !composer.value; };
         send.onclick = () => {
           window.sent++;
-          window.appendMessage('user', composer.value);
+          if (window.virtualMarkup) {
+            const prompt = composer.value;
+            window.insertUser = () => window.appendVirtualUser(prompt);
+          } else {
+            window.appendMessage('user', composer.value);
+          }
           composer.value = '';
           send.disabled = true;
           stop.hidden = false;
@@ -568,11 +592,13 @@ test('actual Android driver rejects same-document path drift and binds a single 
         stop.onclick = () => { window.stops++; stop.hidden = true; };
       </script>`
   }));
+  await page.route('https://chat.deepseek.com/api/v0/chat/completion', route => route.fulfill({ json: {} }));
   const source = await readFile(join(__dirname, '../src-tauri/android-provider/android/src/main/assets/magnum-deepseek.js'), 'utf8');
   const call = (operation, args = {}) => page.evaluate(`(${source})(${JSON.stringify(operation)}, ${JSON.stringify(args)})`);
   const binding = async turnId => {
     const { documentId, routeId, path } = await call('status');
-    return { documentId, routeId, path, turnId, ownerId: 'owner', runId: 'run', deadline: Date.now() + 30_000 };
+    const deadline = Date.now() + 30_000;
+    return { documentId, routeId, path, turnId, ownerId: 'owner', runId: 'run', deadline, turnDeadline: deadline };
   };
   const a = '/a/chat/s/a', b = '/a/chat/s/b';
   await page.goto('https://chat.deepseek.com' + a);
@@ -620,6 +646,96 @@ test('actual Android driver rejects same-document path drift and binds a single 
   await page.reload();
   assert.equal((await call('poll', adopted)).state, 'superseded');
   assert.equal(await page.evaluate(() => window.sent + window.stops), 0);
+
+  await page.goto('https://chat.deepseek.com/');
+  await page.evaluate(() => { window.virtualMarkup = true; });
+  const virtual = await binding('virtual-turn');
+  const prompt = 'Disposable header\n\nDisposable task';
+  assert.equal((await call('fill', { ...virtual, prompt })).state, 'filled');
+  const virtualClick = await call('submit', virtual);
+  assert.equal(virtualClick.state, 'clicked');
+  assert.equal(Boolean(virtualClick.observed), false);
+  assert.equal((await call('poll', virtual)).state, 'waiting');
+  assert.equal((await call('verify', virtual)).state, 'waiting');
+  assert.equal((await call('stop', virtual)).state, 'unconfirmed');
+  await page.evaluate(() => window.insertUser());
+  assert.equal((await call('poll', virtual)).observed, true);
+  await page.evaluate(path => {
+    history.pushState({}, '', path);
+    window.appendMessage('assistant', 'Virtual list reply');
+  }, a);
+  const virtualReply = await call('poll', virtual);
+  assert.equal(virtualReply.adopted, true);
+  assert.equal(virtualReply.text, 'Virtual list reply');
+  assert.equal(await page.evaluate(() => window.sent), 1);
+
+  const destinationId = '406a20ea-f4ab-4c5f-ab42-584f707cdcae';
+  const destination = '/a/chat/s/' + destinationId;
+  await page.goto('https://chat.deepseek.com/');
+  await page.evaluate(() => { window.virtualMarkup = true; });
+  const routeFirst = await binding('route-first');
+  assert.equal((await call('fill', { ...routeFirst, prompt })).state, 'filled');
+  assert.equal((await call('submit', routeFirst)).state, 'clicked');
+  await page.evaluate(path => history.pushState({}, '', path), destination);
+  const waiting = await call('poll', routeFirst);
+  assert.equal(waiting.state, 'waiting');
+  assert.equal(waiting.pendingBinding, true);
+  assert.equal(waiting.path, destination);
+  await page.evaluate(({ id, text }) => window.completeTurn(id, text), { id: destinationId, text: prompt });
+  assert.equal((await call('poll', routeFirst)).pendingBinding, true);
+  assert.equal((await call('verify', routeFirst)).state, 'superseded');
+  assert.equal((await call('stop', routeFirst)).state, 'superseded');
+  await page.evaluate(() => {
+    window.insertUser();
+    window.appendMessage('assistant', 'Route-first reply');
+  });
+  const routeReply = await call('poll', routeFirst);
+  assert.equal(routeReply.observed, true);
+  assert.equal(routeReply.adopted, true);
+  assert.equal(routeReply.text, 'Route-first reply');
+  assert.equal((await call('stop', routeFirst)).state, 'superseded');
+  assert.equal(await page.evaluate(() => window.sent), 1);
+
+  for (const drift of ['same text on another route', 'wrong session', 'non-root completion', 'trusted navigation',
+    'second route', 'reload', 'deadline']) {
+    await page.goto('https://chat.deepseek.com/');
+    await page.evaluate(() => { window.virtualMarkup = true; });
+    const pending = await binding(drift);
+    if (drift === 'deadline') pending.turnDeadline = Date.now() + 3000;
+    assert.equal((await call('fill', { ...pending, prompt })).state, 'filled');
+    assert.equal((await call('submit', pending)).state, 'clicked');
+    assert.equal((await call('submit', pending)).state, 'superseded');
+    assert.equal(await page.evaluate(() => window.sent), 1);
+    if (drift === 'trusted navigation') {
+      await page.evaluate(() => window.insertUser());
+      assert.equal((await call('poll', pending)).observed, true);
+      await page.locator('main').click();
+    }
+    await page.evaluate(path => history.pushState({}, '', path), destination);
+    if (drift === 'second route') await page.evaluate(path => history.pushState({}, '', path), b);
+    if (drift === 'reload') await page.reload();
+    if (drift === 'deadline') await page.clock.fastForward(5000);
+    await page.evaluate(text => {
+      if (!document.querySelector('main').firstChild) window.appendVirtualUser(text);
+      window.appendMessage('assistant', '{"action":"create_file","params":{"file":"wrong.txt","content":"B"}}');
+      document.querySelector('[aria-label="Stop generating"]').hidden = false;
+    }, prompt);
+    if (!['same text on another route', 'reload'].includes(drift)) {
+      await page.evaluate(({ id, text, parent }) => window.completeTurn(id, text, parent), {
+        id: drift === 'wrong session' ? 'other-session' : destinationId,
+        text: prompt,
+        parent: drift === 'non-root completion' ? 2 : null
+      });
+    }
+    for (const operation of ['poll', 'verify', 'stop']) {
+      const result = await call(operation, pending);
+      const pendingOnly = drift === 'same text on another route' && operation === 'poll';
+      assert.equal(result.state, pendingOnly ? 'waiting' : 'superseded', `${drift} ${operation}`);
+      assert.equal(Boolean(result.observed), false, drift);
+      assert.equal(result.text, undefined, drift);
+    }
+    assert.equal(await page.evaluate(() => window.stops), 0, drift);
+  }
 });
 
 test('Android IPC preserves effect checkpoints across lost and late replies, Stop races and owner reload', async t => {
@@ -632,7 +748,9 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
   const sessionId = 'saved-session';
   const storeKey = 'magnum_android_deepseek_sessions_v1';
   const fixture = (mode, quota = false) => {
-    const saved = new Map([
+    const fresh = mode.startsWith('fresh-');
+    const origin = fresh ? '/' : path;
+    const saved = fresh ? new Map([['magnum_android_workspace', folder]]) : new Map([
       ['magnum_last_chat_deepseek', sessionId], ['magnum_android_workspace', folder],
       [storeKey, JSON.stringify([{ id: sessionId, title: 'Original', updatedAt: new Date().toISOString(), path, provider: 'deepseek', messages: [] }])]
     ]);
@@ -648,7 +766,7 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
     const begin = gate(), submit = gate(), poll = gate(), tool = gate();
     const journal = journalFixture();
     const calls = [];
-    let lease, busy = false, submits = 0;
+    let lease, busy = false, submits = 0, polls = 0;
     const status = () => lease ? { ...lease } : { phase: 'released' };
     const release = () => {
       busy = false;
@@ -707,16 +825,24 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
             }
             return journal(request);
           case 'navigate': return;
-          case 'status': return providerState('ready', path);
-          case 'fill': return providerState('filled', path, request);
+          case 'status': return providerState('ready', origin);
+          case 'fill': return providerState('filled', origin, request);
           case 'submit':
             submits++;
-            if (mode === 'lost-submit' || (mode === 'lost-followup' && submits === 2)) {
+            if (mode === 'lost-submit' || mode === 'fresh-lost' || (mode === 'lost-followup' && submits === 2)) {
               throw new Error('Provider reply lost after click');
             }
             if (mode === 'late-submit') return submit.promise;
-            return providerState('clicked', path, request);
+            return providerState('clicked', origin, request, { observed: !fresh });
           case 'poll':
+            if (fresh) {
+              if (++polls === 1) return providerState('waiting', path, request, { pendingBinding: true, adopted: false });
+              const allowed = await poll.promise;
+              return providerState('reply', request.path === '/' && mode === 'fresh-drift' ? otherPath : path, request, {
+                text: allowed ? '{"action":"finish","params":{"summary":"Correlated result"}}'
+                  : '{"action":"create_file","params":{"file":"cross-chat.txt","content":"wrong"}}'
+              });
+            }
             if (mode === 'late-poll') return poll.promise;
             return providerState('reply', mode === 'drift' ? otherPath : path, request, {
               text: JSON.stringify(mode === 'oversize' ? { action: 'read_files', params: { files: ['wide.txt'] } } :
@@ -739,7 +865,8 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
         socket, events,
         send: action => socket.send(JSON.stringify(action)),
         find: event => events.findLast(value => value.event === event),
-        run: () => client.send({ action: 'send_prompt', requestId: 'request', sessionId, prompt: 'Keep this prompt', autoApplyPatch: true })
+        run: () => client.send({ action: 'send_prompt', requestId: 'request', sessionId: fresh ? undefined : sessionId,
+          prompt: 'Keep this prompt', autoApplyPatch: true })
       };
       sockets.push(client);
       return client;
@@ -851,6 +978,51 @@ test('Android IPC preserves effect checkpoints across lost and late replies, Sto
     await env.agent({ action: 'begin', ownerId: 'new-owner', runId: 'new-lease' });
     await env.agent({ action: 'end', ownerId: original.ownerId, runId: original.runId });
     assert.equal(env.status().runId, 'new-lease');
+    close(env);
+  }
+
+  for (const mode of ['fresh-good', 'fresh-drift', 'fresh-expired', 'fresh-lost']) {
+    const env = fixture(mode);
+    const client = env.open();
+    await ready(client);
+    client.run();
+    const dispatched = request => request.operation === 'submit';
+    await until(() => env.calls.some(dispatched));
+    const submit = env.calls.find(dispatched);
+    const checkpoint = env.calls.findLast(request => request.operation === 'journal' &&
+      request.action === 'put' && request.record.effect?.outcome === 'unknown')?.record;
+    assert.equal(checkpoint.turn.path, '/');
+    assert.equal(checkpoint.promptStatus, 'unknown');
+    assert.ok(submit.turnDeadline > submit.deadline);
+    if (mode !== 'fresh-lost') {
+      await until(() => count(env, 'poll') === 2 || client.find('task_finished'));
+      assert.equal(client.find('task_finished'), undefined, mode);
+      assert.equal(operation(env, 'poll').path, '/');
+      assert.equal(count(env, 'tool'), 0);
+      assert.equal(client.find('android_execution_state')?.review, null);
+      if (mode === 'fresh-expired') {
+        t.mock.timers.setTime(submit.turnDeadline + 1);
+        client.send({ action: 'get_android_execution_state' });
+      }
+      env.poll.resolve(mode === 'fresh-good');
+    }
+    await until(() => client.find('task_finished'));
+    assert.equal(client.find('task_finished').promptStatus, mode === 'fresh-good' ? 'observed' : 'unknown', mode);
+    assert.equal(env.calls.filter(dispatched).length, 1, mode);
+    assert.equal(count(env, 'tool'), 0, mode);
+    const journalWrites = env.calls.filter(request => request.operation === 'journal' && request.action === 'put');
+    assert.equal(journalWrites.some(request => request.record.conversationPath === path && request.record.effect.outcome === 'observed'),
+      mode === 'fresh-good', mode);
+    assert.equal(journalWrites.some(request => request.record.conversationPath === otherPath), false, mode);
+    assert.equal(client.events.some(event => /cross-chat\.txt/.test(event.text || '')), false, mode);
+    if (mode !== 'fresh-good') {
+      client.socket.close();
+      const recovered = env.open();
+      recovered.socket.onopen = () => recovered.send({ action: 'restore_android_view' });
+      await until(() => recovered.find('session_loaded')?.session?.messages.some(message => message.id === 'request'));
+      assert.equal(recovered.find('session_loaded').session.messages.find(message => message.id === 'request').androidSubmission, 'unknown');
+      assert.equal(env.calls.filter(dispatched).length, 1, mode);
+    }
     close(env);
   }
 });
