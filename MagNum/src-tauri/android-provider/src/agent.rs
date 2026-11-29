@@ -50,6 +50,7 @@ pub async fn android_agent<R: Runtime>(
         uri: field("path").to_owned(),
         mobile: mobile.inner().clone(),
         guard: None,
+        ui_deadline: request.params["deadline"].as_u64(),
     };
     match request.action.as_str() {
         "capabilities" => Ok(json!({
@@ -61,7 +62,10 @@ pub async fn android_agent<R: Runtime>(
             .map_err(|e| e.to_string()),
         "inspect" => {
             let workspace = workspace();
-            tauri::async_runtime::spawn_blocking(move || workspace.inspect())
+            let flags = request.params["flags"]
+                .as_i64()
+                .and_then(|flags| i32::try_from(flags).ok());
+            tauri::async_runtime::spawn_blocking(move || workspace.inspect(flags))
                 .await
                 .map_err(|e| e.to_string())?
         }
@@ -144,6 +148,7 @@ pub async fn android_agent<R: Runtime>(
                 uri: permit.workspace.clone(),
                 mobile: mobile.inner().clone(),
                 guard: Some(guard.clone()),
+                ui_deadline: None,
             };
             if workspace.uri.is_empty() {
                 return Err("This Android run has no workspace.".into());

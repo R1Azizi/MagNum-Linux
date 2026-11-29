@@ -52,6 +52,16 @@ export interface AndroidPreviewWindow {
   scannedBytes: number;
 }
 
+export type AndroidWorkspaceWait = 'timeout' | 'blocked';
+
+export interface AndroidWorkspaceStatus {
+  busy: boolean;
+  picking?: boolean;
+  message?: string;
+  wait?: AndroidWorkspaceWait;
+  retry?: boolean;
+}
+
 export interface AndroidFilePreview {
   filename: string;
   chunks: string[];
@@ -59,6 +69,7 @@ export interface AndroidFilePreview {
   loading: boolean;
   error?: string;
   stop?: AndroidPreviewWindow['stop'];
+  wait?: AndroidWorkspaceWait;
 }
 
 export type ModelProvider = 'deepseek' | 'gemini' | 'chatgpt';

@@ -35,6 +35,7 @@ import app.tauri.plugin.Plugin
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val origin = "https://chat.deepseek.com"
 private const val signInPath = "/sign_in"
@@ -306,27 +307,39 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(JSObject())
             return
         }
-        workspaceOperation(invoke) { workspaces.remember(uri, data.flags) }
+        invoke.resolve(JSObject().put("path", uri.toString()).put("flags", data.flags))
     }
 
     @Command
-    fun workspaceDocument(invoke: Invoke) = workspaceOperation(invoke) {
+    fun workspaceDocument(invoke: Invoke) {
         val args = invoke.getArgs()
-        val deadline = args.optLong("deadline", Long.MAX_VALUE)
-        if (System.currentTimeMillis() >= deadline) JSObject().put("notStarted", true)
-        else workspaces.perform(args)
-    }
-
-    private fun workspaceOperation(invoke: Invoke, operation: () -> JSObject) {
+        val uiRequest = args.optBoolean("uiRequest")
+        // A reloaded WebView may have lost its local slot. Keep one native UI
+        // request across WebViews until the actual provider call returns.
+        if (uiRequest && !workspaceUiSlot.compareAndSet(false, true)) {
+            invoke.reject("MAGNUM_WORKSPACE_UI_BUSY")
+            return
+        }
         workspaceExecutor.execute {
-            runCatching(operation)
-                .onSuccess { invoke.resolve(it) }
+            val result = runCatching {
+                val deadline = args.optLong("deadline", Long.MAX_VALUE)
+                if (System.currentTimeMillis() >= deadline) return@runCatching JSObject().put("notStarted", true)
+                if (uiRequest && args.optString("operation") == "list" && args.has("selectionFlags")) {
+                    workspaces.remember(Uri.parse(args.getString("uri")), args.getInt("selectionFlags"))
+                    // A slow picker-grant check can use the entire wait.
+                    if (System.currentTimeMillis() >= deadline) return@runCatching JSObject().put("notStarted", true)
+                }
+                workspaces.perform(args)
+            }
+            if (uiRequest) workspaceUiSlot.set(false)
+            result.onSuccess { invoke.resolve(it) }
                 .onFailure { invoke.reject(it.message ?: "Android could not access the selected folder.") }
         }
     }
 
     companion object {
         private val journalExecutor = Executors.newSingleThreadExecutor()
+        private val workspaceUiSlot = AtomicBoolean()
         private val workspaceExecutor = Executors.newSingleThreadExecutor()
     }
 

@@ -1164,12 +1164,13 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                       <strong dir="auto">{androidPreview.filename}</strong>
                       <div>
                         <button type="button" className="prompt-chip" disabled={androidPreview.loading} onClick={() => onPreviewAction('refresh')}>{t.androidPreviewRefresh}</button>
-                        {androidPreview.error
+                        {(androidPreview.error || androidPreview.wait)
                           ? <button type="button" className="prompt-chip" onClick={() => onPreviewAction('retry')}>{t.androidPreviewRetry}</button>
                           : (androidPreview.stop === 'range' || androidPreview.stop === 'outputLimit') &&
                             <button type="button" className="prompt-chip" disabled={androidPreview.loading} onClick={() => onPreviewAction('continue')}>{t.androidPreviewContinue}</button>}
                       </div>
                       {androidPreview.loading && <div role="status">{t.androidPreviewLoading}</div>}
+                      {androidPreview.wait && <div role="alert">{t.androidWorkspaceWait(androidPreview.wait)}</div>}
                       {androidPreview.error && <div role="alert" dir="auto">{androidPreview.error}</div>}
                       {androidPreview.stop === 'eof' && <div role="status">
                         {androidPreview.chunks.length ? t.androidPreviewEof : t.androidPreviewEmpty}

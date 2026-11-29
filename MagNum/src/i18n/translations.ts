@@ -1,3 +1,5 @@
+import type { AndroidWorkspaceWait } from '../types';
+
 // MagNum/src/i18n/translations.ts
 export type Language = 'en' | 'fa';
 
@@ -174,6 +176,12 @@ export const translations = {
     sendingToDeepSeek: 'Sending to DeepSeek…',
     activeRunStatus: (provider: string) => `A run is active on ${provider}.`,
     providerCooldown: (provider: string, minutes: number) => `${provider} is rate limited. Try again in ${minutes} min.`,
+    androidChoosingFolder: 'Choose a folder in Android’s picker…',
+    androidRetryFolder: 'Retry folder access',
+    androidWorkspaceWait: (wait: AndroidWorkspaceWait) => (wait === 'timeout'
+      ? 'The wait for Android storage expired. The request may still be running.'
+      : 'Android storage is still busy with an earlier request.')
+      + ' Wait and retry. If it stays blocked, wait for any active run to finish, then force stop and reopen MagNum.',
     androidWorkspace: 'Agent workspace',
     androidChatOnly: 'Chat only',
     androidViewFiles: (folder: string) => `View files in ${folder}`,
@@ -511,6 +519,12 @@ export const translations = {
     sendingToDeepSeek: 'در حال ارسال به DeepSeek…',
     activeRunStatus: (provider: string) => `یک اجرا در ${provider} در جریان است.`,
     providerCooldown: (provider: string, minutes: number) => `به سقف درخواست‌های ${provider} رسیده‌اید. ${minutes} دقیقه دیگر دوباره تلاش کنید.`,
+    androidChoosingFolder: 'پوشه‌ای را در انتخابگر اندروید انتخاب کنید…',
+    androidRetryFolder: 'تلاش دوباره برای دسترسی به پوشه',
+    androidWorkspaceWait: (wait: AndroidWorkspaceWait) => (wait === 'timeout'
+      ? 'مهلت انتظار برای فضای ذخیره‌سازی اندروید تمام شد. ممکن است درخواست هنوز در حال اجرا باشد.'
+      : 'فضای ذخیره‌سازی اندروید هنوز مشغول درخواست قبلی است.')
+      + ' کمی صبر کنید و دوباره تلاش کنید. اگر مشکل ادامه داشت، صبر کنید اجرای فعال تمام شود، سپس MagNum را به‌اجبار متوقف کنید و دوباره باز کنید.',
     androidWorkspace: 'فضای کاری دستیار',
     androidChatOnly: 'فقط گفتگو',
     androidViewFiles: (folder: string) => `مشاهدهٔ فایل‌های ${folder}`,

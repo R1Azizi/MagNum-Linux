@@ -375,6 +375,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
               differentRunFolder={Boolean(androidRunWorkspace.path && androidRunWorkspace.path !== activeWorkspace)}
               status={androidWorkspaceStatus}
               onOpen={handleOpenFolder}
+              onRetry={() => sendAction('retry_folder')}
               onClose={() => sendAction('close_folder')}
               onViewFiles={() => openRightTab('files')}
               onTerminal={() => openRightTab('terminal')}

@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type {
-  AndroidFilePreview, AndroidPreviewRange, AndroidPreviewWindow, AndroidExecutionState, AndroidReview, Attachment, ChatMessage, EditDetail, EditSummary, ExecutionState, FileNode, InspectionCapabilities,
+  AndroidFilePreview, AndroidPreviewRange, AndroidWorkspaceStatus, AndroidPreviewWindow, AndroidExecutionState, AndroidReview, Attachment, ChatMessage, EditDetail, EditSummary, ExecutionState, FileNode, InspectionCapabilities,
   ModelProvider, RightPanelTab, RunDescriptor, SessionMeta, SessionSnapshot
 } from '../types';
 import type { AndroidTool } from './androidAgent';
@@ -176,7 +176,7 @@ const [networkRetry, setNetworkRetry] = useState<{ attempt: number; max: number 
   const [connectionStatus, setConnectionStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
   const [providersStatus, setProvidersStatus] = useState<{ deepseek: 'disconnected' | 'connecting' | 'connected'; gemini: 'disconnected' | 'connecting' | 'connected'; chatgpt: 'disconnected' | 'connecting' | 'connected' }>({ deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'disconnected' });
   const [androidTools, setAndroidTools] = useState<AndroidTool[] | null>(null);
-  const [androidWorkspaceStatus, setAndroidWorkspaceStatus] = useState({ busy: false, message: '' });
+  const [androidWorkspaceStatus, setAndroidWorkspaceStatus] = useState<AndroidWorkspaceStatus>({ busy: false });
   const [androidRunWorkspace, setAndroidRunWorkspace] = useState({ path: '', name: '' });
   const [androidFolderName, setAndroidFolderName] = useState('');
   const [recentWorkspaces, setRecentWorkspaces] = useState<string[]>([]);
@@ -491,7 +491,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setAndroidTools(data.tools);
             break;
           case 'android_workspace_status':
-            setAndroidWorkspaceStatus({ busy: Boolean(data.busy), message: data.message || '' });
+            setAndroidWorkspaceStatus({ busy: Boolean(data.busy), picking: data.picking, message: data.message, wait: data.wait, retry: data.retry });
             break;
           case 'workspace_loaded':
             if (isAndroid) {
@@ -508,8 +508,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             const pending = previewRef.current;
             if (!isAndroid || !pending?.loading || pending.requestId !== data.requestId ||
                 pending.filename !== data.filename || previewWorkspace.current?.generation !== data.workspaceGeneration) break;
-            if (data.error) {
-              updatePreview({ ...pending, loading: false, error: data.error });
+            if (data.error || data.wait) {
+              updatePreview({ ...pending, loading: false, error: data.error, wait: data.wait });
               break;
             }
             const page: AndroidPreviewWindow = data.window;
@@ -900,7 +900,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     const requestId = String(++previewSequence.current);
     updatePreview({
       chunks: [], earlierTextDiscarded: false, ...previous,
-      filename, range, requestId, loading: true, error: undefined
+      filename, range, requestId, loading: true, error: undefined, wait: undefined
     });
     sendAction('preview_file', { filename, range, requestId, workspaceGeneration: workspace.generation });
   };
@@ -914,8 +914,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     const preview = previewRef.current;
     if (!preview || preview.loading) return;
     if (action === 'refresh') requestPreview(preview.filename, firstPreviewRange);
-    if (action === 'retry' && preview.error) requestPreview(preview.filename, preview.range, preview);
-    if (action === 'continue' && preview.nextRange && !preview.error) {
+    if (action === 'retry' && (preview.error || preview.wait)) requestPreview(preview.filename, preview.range, preview);
+    if (action === 'continue' && preview.nextRange && !preview.error && !preview.wait) {
       requestPreview(preview.filename, preview.nextRange, preview);
     }
   };
