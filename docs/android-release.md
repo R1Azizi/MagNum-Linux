@@ -1,6 +1,6 @@
 # MagNum Android release
 
-The release build uses application ID `com.green.magnum`, supports Android 7.0 or later (API 24), and targets Android 16 (API 36). The sideloading artifact contains the ARM64 (`arm64-v8a`) native library. Version 0.2.3 uses Android version code 2003, following the signed 0.2.2 build at 2002. Set the version and `bundle.android.versionCode` in `MagNum/src-tauri/tauri.android.conf.json` for each release. Keep the application ID and signing key, and use a code higher than every APK you have distributed under that ID.
+The release build uses application ID `com.green.magnum`, supports Android 7.0 or later (API 24), and targets Android 16 (API 36). The sideloading artifact contains the ARM64 (`arm64-v8a`) native library. Version 0.2.4 uses Android version code 2004, following the signed 0.2.3 build at 2003. Set the version and `bundle.android.versionCode` in `MagNum/src-tauri/tauri.android.conf.json` for each release. Keep the application ID and signing key, and use a code higher than every APK you have distributed under that ID.
 
 ## Build the APK
 
@@ -55,4 +55,4 @@ See the [Android APK signing reference](https://developer.android.com/tools/apks
 
 ## Publish on GitHub
 
-Push the release commit, then create a GitHub Release from that commit with a version tag such as `v0.2.3-android`. Attach the signed APK and its `.sha256` file from the new release subdirectory. List the supported Android version and ABI in the release notes.
+Push the release commit, then create a GitHub Release from that commit with a version tag such as `v0.2.4-android`. Attach the signed APK and its `.sha256` file from the new release subdirectory. List the supported Android version and ABI in the release notes.

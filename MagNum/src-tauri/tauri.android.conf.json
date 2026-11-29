@@ -1,6 +1,6 @@
 {
   "productName": "MagNum",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "build": {
     "beforeBuildCommand": "npm run build:frontend",
     "beforeDevCommand": "npm run dev:frontend"
@@ -12,7 +12,7 @@
     "resources": null,
     "android": {
       "minSdkVersion": 24,
-      "versionCode": 2003
+      "versionCode": 2004
     }
   }
 }
