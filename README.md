@@ -6,11 +6,16 @@
 
 MagNum connects to your signed-in AI provider and works with a local project. Use chat for questions or give the agent a workspace so it can read files, propose edits, and run supported commands. The app stores chats and workspace state locally. Prompts, selected file contents, and tool output may be sent to the provider you use.
 
+The fork syncs changes from upstream MagNum 0.2.2, including Z.ai support on desktop. Android gets a compact settings layout focused on DeepSeek and updated launcher artwork.
+
+- [Install MagNum 0.2.3 on Linux](#desktop-releases)
+- [Install MagNum 0.2.6 on Android](#android)
+
 ## Android
 
-The **MagNum 0.2.4** release APK is for **ARM64 devices (`arm64-v8a`) running Android 7.0 or later**. The development build was exercised on a Redmi Note 9S running Android 12.
+The signed **MagNum 0.2.6** release APK (`versionCode` **2006**) is for **ARM64 devices (`arm64-v8a`) running Android 7.0 or later**. The fork owner tested this release successfully. The development build was exercised on a Redmi Note 9S running Android 12.
 
-1. Download [MagNum 0.2.4 for Android ARM64](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.4-android/MagNum-0.2.4-android-arm64.apk) ([SHA-256](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.4-android/MagNum-0.2.4-android-arm64.apk.sha256)).
+1. Download [MagNum 0.2.6 for Android ARM64](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.6-android/MagNum-0.2.6-android-arm64.apk) ([SHA-256 checksum](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.6-android/SHA256SUMS)).
 2. Open the APK on your device and allow installation from that source if Android prompts you.
 3. Open MagNum, tap **Sign in to DeepSeek**, and sign in with a DeepSeek email account. Tap **Return to MagNum** when finished.
 4. Use **Chat only** for a conversation, or use **Workspace** to create or import a folder for agent work. MagNum edits its private working copy of an imported folder. The source folder is preserved.
@@ -21,7 +26,7 @@ See the [Android usage guide](docs/android-plan.md) for provider sign-in details
 
 ## Desktop
 
-The desktop app includes the workspace inspector, editor, diff review, terminal, and provider browser. It connects to DeepSeek, Gemini via Google AI Studio, and ChatGPT through a local Chromium-based browser. Desktop uses a local Node backend; Android runs the provider WebView and workspace tools through Tauri plugins.
+The desktop app includes the workspace inspector, editor, diff review, terminal, and provider browser. It connects to DeepSeek, Gemini via Google AI Studio, ChatGPT, and Z.ai through a local Chromium-based browser. Desktop uses a local Node backend; Android runs the provider WebView and workspace tools through Tauri plugins.
 
 Install Node.js 22.12 or later, stable Rust, the [Tauri prerequisites for your OS](https://v2.tauri.app/start/prerequisites/), and a supported browser such as Chrome, Chromium, or Edge. On Linux, install Zenity for the folder picker.
 
@@ -35,7 +40,12 @@ npm run tauri dev
 
 ### Desktop releases
 
-Download MagNum 0.2.2 for Linux x86-64 as a [Debian package](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.2-linux/magnum_0.2.2_amd64.deb) or an [AppImage](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.2-linux/magnum_0.2.2_amd64.AppImage). [SHA-256 checksums](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.2-linux/SHA256SUMS)
+**MagNum 0.2.3 for Linux x86-64 (`amd64`)** has undergone package verification only.
+
+- Download the [Debian package](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.3-linux/magnum_0.2.3_amd64.deb) and install it with `sudo apt install ./magnum_0.2.3_amd64.deb`.
+- Download the [AppImage](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.3-linux/magnum_0.2.3_amd64.AppImage), make it executable with `chmod +x magnum_0.2.3_amd64.AppImage`, and run `./magnum_0.2.3_amd64.AppImage`.
+
+[SHA-256 checksums](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.3-linux/SHA256SUMS)
 
 Use a fresh checkout for each release build.
 
