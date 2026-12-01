@@ -81,15 +81,24 @@ JSON FORMAT:
 
 function unescapeJsonString(str) {
   if (!str) return '';
-  return str
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-    .replace(/\\"/g, '"')
-    .replace(/\\\\/g, '\\');
+  return String(str).replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt'])/g, (_, esc) => {
+    switch (esc[0]) {
+      case '"': return '"';
+      case '\\': return '\\';
+      case '/': return '/';
+      case 'b': return '\b';
+      case 'f': return '\f';
+      case 'n': return '\n';
+      case 'r': return '\r';
+      case 't': return '\t';
+      case "'": return "'";
+      case 'u': return String.fromCharCode(parseInt(esc.slice(1), 16));
+      default: return esc;
+    }
+  });
 }
 
-function fixRawNewlinesInJsonStrings(json) {
+function repairJsonString(json) {
   let out = '';
   let inString = false;
   let escaped = false;
@@ -97,7 +106,20 @@ function fixRawNewlinesInJsonStrings(json) {
     const ch = json[i];
     if (inString) {
       if (escaped) {
-        if (!'ntrfbu"\\/'.includes(ch)) {
+        if (ch === '\r') {
+          if (json[i + 1] === '\n') i++;
+          out += 'n';
+        } else if (ch === '\n') {
+          out += 'n';
+        } else if (ch === '\t') {
+          out += 't';
+        } else if (ch === 'u') {
+          if (/^[0-9a-fA-F]{4}$/.test(json.slice(i + 1, i + 5))) {
+            out += 'u';
+          } else {
+            out += '\\u';
+          }
+        } else if (!'ntrfb"\\/'.includes(ch)) {
           out += '\\' + ch;
         } else {
           out += ch;
@@ -110,13 +132,172 @@ function fixRawNewlinesInJsonStrings(json) {
       if (ch === '\n') { out += '\\n'; continue; }
       if (ch === '\r') { out += '\\r'; continue; }
       if (ch === '\t') { out += '\\t'; continue; }
+      if (ch === '\b') { out += '\\b'; continue; }
+      if (ch === '\f') { out += '\\f'; continue; }
+      const code = ch.charCodeAt(0);
+      if (code < 0x20) {
+        out += '\\u' + code.toString(16).padStart(4, '0');
+        continue;
+      }
       out += ch;
       continue;
     }
-    if (ch === '"') inString = true;
+    if (ch === '"') { inString = true; out += ch; continue; }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < json.length && /\s/.test(json[j])) j++;
+      if (json[j] === '}' || json[j] === ']') continue;
+    }
     out += ch;
   }
+  if (escaped) out += '\\';
   return out;
+}
+
+function extractBalancedJson(str, startIdx) {
+  let depth = 0, inStr = false, esc = false;
+  for (let i = startIdx; i < str.length; i++) {
+    const c = str[i];
+    if (inStr) {
+      if (esc) { esc = false; }
+      else if (c === '\\') { esc = true; }
+      else if (c === '"') { inStr = false; }
+    } else {
+      if (c === '"') { inStr = true; }
+      else if (c === '{') { depth++; }
+      else if (c === '}') { depth--; if (depth === 0) return str.slice(startIdx, i + 1).trim(); }
+    }
+  }
+  return '';
+}
+
+const KNOWN_JSON_KEYS_RE = /^["«“„]\s*(?:thought|action|params|patches|file|path|file_path|filename|search|replace|old|old_code|find|new|new_code|replacement|content|code|text|files|paths|ranges|start_line|end_line|query|pattern|q|root|command|cmd|depth|url|summary|answer|message|overwrite)\s*["»”„“]\s*:/i;
+const OPEN_QUOTES = new Set(['"', '«', '“', '„']);
+const ALL_QUOTES = new Set(['"', '«', '»', '“', '”', '„']);
+
+function prevNonWsChar(str, idx) {
+  for (let i = idx - 1; i >= 0; i--) {
+    if (!/\s/.test(str[i])) return str[i];
+  }
+  return '';
+}
+
+function isSmartQuoteCloser(str, idx, strStart) {
+  let j = idx + 1;
+  while (j < str.length && /\s/.test(str[j])) j++;
+  if (j >= str.length) return true;
+  const next = str[j];
+
+  if (next === ':') {
+    const beforeOpen = prevNonWsChar(str, strStart);
+    if (beforeOpen !== '{' && beforeOpen !== ',') return false;
+    const inner = str.slice(strStart + 1, idx);
+    return inner.length <= 160 && !/[\r\n;{}]/.test(inner);
+  }
+
+  if (next === '}' || next === ']') {
+    let k = j;
+    while (k < str.length && (str[k] === '}' || str[k] === ']' || /\s/.test(str[k]))) k++;
+    if (k >= str.length) return true;
+    if (str.slice(k).startsWith('```')) return true;
+    if (str[k] === ',') {
+      let m = k + 1;
+      while (m < str.length && /\s/.test(str[m])) m++;
+      if (KNOWN_JSON_KEYS_RE.test(str.slice(m))) return true;
+      if (str[m] === '{') {
+        let n = m + 1;
+        while (n < str.length && /\s/.test(str[n])) n++;
+        if (KNOWN_JSON_KEYS_RE.test(str.slice(n))) return true;
+      }
+      const beforeOpen = prevNonWsChar(str, strStart);
+      if (beforeOpen === '[' || beforeOpen === '{') return true;
+    }
+    return false;
+  }
+
+  if (next === ',') {
+    let k = j + 1;
+    while (k < str.length && /\s/.test(str[k])) k++;
+    if (k >= str.length) return true;
+    const rest = str.slice(k);
+    if (KNOWN_JSON_KEYS_RE.test(rest)) return true;
+    const beforeOpen = prevNonWsChar(str, strStart);
+    if (beforeOpen === '[' || beforeOpen === ',') {
+      const inner = str.slice(strStart + 1, idx);
+      if (inner.length <= 200 && !/[\r\n;]/.test(inner) && (OPEN_QUOTES.has(rest[0]) || rest[0] === ']')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  return false;
+}
+
+function normalizeSmartQuotesInJson(str) {
+  let out = '';
+  let inString = false;
+  let strStart = -1;
+  let escaped = false;
+
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ALL_QUOTES.has(ch) && isSmartQuoteCloser(str, i, strStart)) {
+        inString = false;
+        strStart = -1;
+        out += '"';
+        continue;
+      }
+      if (ch === '"') {
+        out += '\\"';
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+
+    if (OPEN_QUOTES.has(ch)) {
+      inString = true;
+      strStart = i;
+      out += '"';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function looksLikeSmartQuotedJson(str) {
+  return /[«»“”„]\s*(?:thought|action|params|summary|files|file|search|replace|content|command|query)\s*[«»“”„]\s*:/i.test(str);
+}
+
+function tryParseJsonCandidate(candidate) {
+  if (!candidate || typeof candidate !== 'string') return null;
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    try {
+      return JSON.parse(repairJsonString(candidate));
+    } catch {
+      if (looksLikeSmartQuotedJson(candidate) || /"action"\s*:/.test(candidate)) {
+        try {
+          return JSON.parse(repairJsonString(normalizeSmartQuotesInJson(candidate)));
+        } catch {}
+      }
+      return null;
+    }
+  }
 }
 
 function extractCleanThoughtForUI(text) {
@@ -251,7 +432,8 @@ const AGENT_STRINGS = {
     noNewRespMsg: '**No new model response was detected for this turn.** Stale-answer protection prevented showing an outdated answer; no changes were made. Please re-send your prompt.',
     unusableRespMsg: '**Model response was unusable (3 consecutive attempts).** No changes were made. Re-send your prompt or switch model.',
     rateLimitChatGpt: '**ChatGPT usage limit reached.** Your free-plan quota for this window is exhausted.\n• Wait for the limit to reset, or\n• Switch to DeepSeek / Gemini from the model pill and re-send this prompt.\nThe task was stopped safely; nothing was lost.\n• MagNum blocks new ChatGPT requests during an automatic cooldown window.',
-    rateLimitGemini: '**Gemini rate limit reached (daily quota).** This account\'s quota for today is exhausted.\n• Wait until the quota resets (usually next day), or\n• Switch to DeepSeek from the model pill and re-send this prompt.\nThe task was stopped safely; nothing was lost.\n• MagNum blocks new Gemini requests during an automatic cooldown window.'
+    rateLimitZai: '**Z.ai usage limit reached.** Your quota for this window is exhausted.\n• Wait for the limit to reset, or\n• Switch to DeepSeek / Gemini / ChatGPT from the model pill and re-send this prompt.\nThe task was stopped safely; nothing was lost.\n• MagNum blocks new Z.ai requests during an automatic cooldown window.',
+    rateLimitGemini: '**Gemini rate limit reached (daily quota).** This account\'s quota for today is exhausted.\n• Wait until the quota resets (usually next day), or\n• Switch to DeepSeek from the model pill and re-send this prompt.\nThe task was stopped safely; nothing was lost.\n• MagNum blocks new Gemini requests during an automatic cooldown window.',
   },
   fa: {
     readFiles: 'بررسی فایل‌ها:',
@@ -299,11 +481,12 @@ const AGENT_STRINGS = {
     noNewRespMsg: '**پاسخ جدیدی از مدل دریافت نشد.** برای جلوگیری از نمایش پاسخ قدیمی، عملیات بدون اعمال تغییر متوقف شد. لطفاً پیام را دوباره بفرستید.',
     unusableRespMsg: '**پاسخ مدل قابل استفاده نبود (\u200F3\u200F تلاش پیاپی).** هیچ تغییری اعمال نشد؛ پیام را دوباره ارسال کنید یا مدل دیگری انتخاب نمایید.',
     rateLimitChatGpt: '**به سقف مصرف \u200FChatGPT\u200F رسیدیم.** سهمیهٔ پلن رایگان در این بازه تمام شده است.\n• تا باز شدن مجدد محدودیت صبر کنید، یا\n• از منوی انتخاب مدل به \u200FDeepSeek\u200F یا \u200FGemini\u200F تغییر دهید و همین پیام را دوباره بفرستید.\nعملیات به‌صورت امن متوقف شد؛ هیچ تغییری از دست نرفته است.\n• مگنوم تا پایان دورهٔ محدودیت، درخواست جدیدی به \u200FChatGPT\u200F نمی‌فرستد.',
-    rateLimitGemini: '**به سقف مصرف روزانهٔ \u200FGemini\u200F رسیدیم.** سهمیهٔ امروز این حساب گوگل تمام شده است.\n• تا شارژ مجدد سهمیه (معمولاً روز بعد) صبر کنید، یا\n• از منوی انتخاب مدل به \u200FDeepSeek\u200F یا \u200FChatGPT\u200F تغییر دهید و همین پیام را دوباره بفرستید.\nعملیات به‌صورت امن متوقف شد؛ هیچ تغییری از دست نرفته است.\n• مگنوم تا پایان دورهٔ محدودیت، درخواست جدیدی به \u200FGemini\u200F نمی‌فرستد.'
+    rateLimitZai: '**به سقف مصرف \u200FZ.ai\u200F رسیدیم.** سهمیهٔ فعلی این حساب تمام شده است.\n• تا باز شدن مجدد محدودیت صبر کنید، یا\n• از منوی انتخاب مدل به \u200FDeepSeek\u200F / \u200FGemini\u200F / \u200FChatGPT\u200F تغییر دهید و همین پیام را دوباره بفرستید.\nعملیات به‌صورت امن متوقف شد؛ هیچ تغییری از دست نرفته است.\n• مگنوم تا پایان دورهٔ محدودیت، درخواست جدیدی به \u200FZ.ai\u200F نمی‌فرستد.',
+    rateLimitGemini: '**به سقف مصرف روزانهٔ \u200FGemini\u200F رسیدیم.** سهمیهٔ امروز این حساب گوگل تمام شده است.\n• تا شارژ مجدد سهمیه (معمولاً روز بعد) صبر کنید، یا\n• از منوی انتخاب مدل به \u200FDeepSeek\u200F یا \u200FChatGPT\u200F تغییر دهید و همین پیام را دوباره بفرستید.\nعملیات به‌صورت امن متوقف شد؛ هیچ تغییری از دست نرفته است.\n• مگنوم تا پایان دورهٔ محدودیت، درخواست جدیدی به \u200FGemini\u200F نمی‌فرستد.',
   }
 };
 
-const RATE_LIMIT_TEXT_RE = /you(?:'ve| have) reached your (?:rate |usage )?limit|you(?:'ve| have) reached (?:the|your) (?:current )?(?:usage|daily) (?:cap|quota|limit)|quota for the day|wait for it to reset|upgrade to (?:plus|pro|go further)|too many requests[\s,!.]+(?:please )?try again later|resource has been exhausted/i;
+const RATE_LIMIT_TEXT_RE = /you(?:'ve| have) reached your (?:rate |usage )?limit|you(?:'ve| have) reached (?:the|your) (?:current )?(?:usage|daily) (?:cap|quota|limit)|quota for the day|wait for it to reset|upgrade to (?:plus|pro|go further)|too many requests[\s,!.]+(?:please )?try again later|resource has been exhausted|лимит|превышен|слишком много запросов|попробуйте позже|войдите.{0,20}чтобы продолжить/i;
 
 
 function looksLikeRateLimit(text) {
@@ -315,7 +498,7 @@ function looksLikeRateLimit(text) {
   return RATE_LIMIT_TEXT_RE.test(trimmed);
 }
 
-const CHANGE_REQUEST_RE = /```|patch_file|create_file|"search"\s*:|"replace"\s*:|\b(implement|apply|fix|add|remove|delete|refactor|rename|create|patch|replace|insert|update|change|build|install)\b|فایل|پچ|اعمال|حذف|اضافه|جایگزین|درست\s*کن|بساز|پیاده/i;
+const CHANGE_REQUEST_RE = /```|patch_file|create_file|"search"\s*:|"replace"\s*:|\b(implement|apply|fix|add|remove|delete|refactor|rename|create|patch|replace|insert|update|change|build|install)\b|فایل|پچ|اعمال|حذف|اضافه|جایگزین|درست\s*کن|بساز|پیاده|تغییر|اصلاح|ویرایش|بنویس|رفع|فیکس/i;
 const FILE_PATH_RE = /\.(tsx|jsx|ts|js|rs|py|css|html|json|md|txt)\b/i;
 
 function detectChangeRequest(task, skill) {
@@ -335,7 +518,7 @@ function taskReminderBlock(task) {
   return `\n=== ACTIVE USER TASK (do NOT call "finish" until completed) ===\n${body}\n=== END TASK ===\n`;
 }
 
-const CONFUSED_FINISH_RE = /not (yet )?(been )?(specified|provided|given)|no (task|change|request)|ask for|clarif|please (provide|specify|share|upload)|what (would|do) you|i (cannot|can't) (access|edit|modify)|upload|بارگذاری|مشخص نشده|درخواستی مشخص|لطفاً.*(بگویید|مشخص کنید|بارگذاری)/i;
+const CONFUSED_FINISH_RE = /not (yet )?(been )?(specified|provided|given|shared|attached|uploaded)|no (task|change|request|files?)|don't have access|do not have access|no access to|unable to access|i (cannot|can't) (access|see|read|edit|modify)|haven't been shared|please (provide|specify|share|upload|paste|send)|paste the|share the|upload|my (own )?(environment|sandbox)|local (workspace|files|filesystem)|بارگذاری|آپلود|دسترسی ندارم|دسترسی به فایل|در دسترس نیست|مشخص نشده|درخواستی مشخص|در محیط من|وجود ندارد|فایلی ارسال نشده|فایلی پیوست نشده|کد.*بفرستید|محتوای.*بفرستید|فایل.*بفرستید|لطفاً.*(بگویید|مشخص کنید|بارگذاری|ارسال کنید|بفرستید|قرار دهید)/i;
 
 function describeRead(chunks) {
   const segments = chunks[0].segments || [];
@@ -355,6 +538,8 @@ class CodingAgent {
     this.browser = browser;
     this.controller = new AbortController();
     this.isStopped = false;
+    this._stoppedBySessionExpiry = false;
+    this._sessionExpiryNotified = false;
     this.pendingChunks = [];
     this.readResume = null;
     this.patchResolver = null;
@@ -437,77 +622,63 @@ class CodingAgent {
 
     const cleanText = text
       .replace(/<think>[\s\S]*?<\/think>/g, '')
-      .replace(/^(?:json|Copy|Download)\s*/gim, '')
+      .replace(/^(?:json|Copy|Download|CopyCode|Копировать|Скопировать)\s*$/gim, '')
+      .replace(/^(?:json|Copy|Download|CopyCode)\s*(?=[\{\`])/i, '')
       .trim();
 
-    let jsonString = '';
-    const allBlocks = [...cleanText.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)];
-    let blockMatch = null;
-    for (let i = allBlocks.length - 1; i >= 0; i--) {
-      if (/"action"\s*:/.test(allBlocks[i][1])) {
-        blockMatch = allBlocks[i];
-        break;
-      }
-    }
-    if (!blockMatch && allBlocks.length) blockMatch = allBlocks[allBlocks.length - 1];
-
-    if (blockMatch) {
-      jsonString = blockMatch[1].trim();
-    } else if (cleanText.trim().startsWith('{')) {
-      const trimmed = cleanText.trim();
-      let depth = 0, inStr = false, esc = false, end = -1;
-      for (let i = 0; i < trimmed.length; i++) {
-        const c = trimmed[i];
-        if (inStr) {
-          if (esc) { esc = false; }
-          else if (c === '\\') { esc = true; }
-          else if (c === '"') { inStr = false; }
-        } else {
-          if (c === '"') { inStr = true; }
-          else if (c === '{') { depth++; }
-          else if (c === '}') { depth--; if (depth === 0) { end = i; break; } }
+    const tryAllJson = (src) => {
+      const allBlocks = [...src.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)];
+      let blockMatch = null;
+      for (let i = allBlocks.length - 1; i >= 0; i--) {
+        if (/["«“]action["»”]\s*:/i.test(allBlocks[i][1])) {
+          blockMatch = allBlocks[i];
+          break;
         }
       }
-      if (end !== -1) jsonString = trimmed.substring(0, end + 1).trim();
-    } else {
-      const firstBrace = cleanText.indexOf('{');
-      if (firstBrace !== -1) {
-        let depth = 0;
-        let inStr = false;
-        let esc = false;
-        let end = -1;
-        for (let i = firstBrace; i < cleanText.length; i++) {
-          const c = cleanText[i];
-          if (inStr) {
-            if (esc) { esc = false; }
-            else if (c === '\\') { esc = true; }
-            else if (c === '"') { inStr = false; }
-          } else {
-            if (c === '"') { inStr = true; }
-            else if (c === '{') { depth++; }
-            else if (c === '}') { depth--; if (depth === 0) { end = i; break; } }
-          }
-        }
-        if (end !== -1) {
-          jsonString = cleanText.substring(firstBrace, end + 1).trim();
+      if (!blockMatch && allBlocks.length) blockMatch = allBlocks[allBlocks.length - 1];
+
+      if (blockMatch) {
+        const parsed = tryParseJsonCandidate(blockMatch[1].trim());
+        if (parsed) return parsed;
+
+        const braceIdx = src.indexOf('{', blockMatch.index);
+        if (braceIdx !== -1) {
+          const balanced = extractBalancedJson(src, braceIdx);
+          const parsedBal = tryParseJsonCandidate(balanced);
+          if (parsedBal) return parsedBal;
         }
       }
-    }
 
-    if (!jsonString) {
-      return this.fallbackExtractAction(cleanText);
-    }
-
-    try {
-      return JSON.parse(jsonString);
-    } catch {
-      try {
-        const repaired = fixRawNewlinesInJsonStrings(jsonString).replace(/,\s*([}\]])/g, '$1');
-        return JSON.parse(repaired);
-      } catch {
-        return this.fallbackExtractAction(cleanText);
+      let idx = src.indexOf('{');
+      let tries = 0;
+      while (idx !== -1 && tries++ < 8) {
+        const balanced = extractBalancedJson(src, idx);
+        const parsedBal = tryParseJsonCandidate(balanced);
+        if (parsedBal && parsedBal.action) return parsedBal;
+        idx = src.indexOf('{', idx + 1);
       }
+
+      const firstBrace = src.indexOf('{');
+      const lastBrace = src.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        const parsedSlice = tryParseJsonCandidate(src.slice(firstBrace, lastBrace + 1));
+        if (parsedSlice) return parsedSlice;
+      }
+
+      return null;
+    };
+
+    const direct = tryAllJson(cleanText);
+    if (direct) return direct;
+
+    if (looksLikeSmartQuotedJson(cleanText) || /"action"\s*:/.test(cleanText)) {
+      const normalized = normalizeSmartQuotesInJson(cleanText);
+      const fromNorm = tryAllJson(normalized);
+      if (fromNorm) return fromNorm;
+      return this.fallbackExtractAction(normalized);
     }
+
+    return this.fallbackExtractAction(cleanText);
   }
 
   fallbackExtractAction(text) {
@@ -520,16 +691,22 @@ class CodingAgent {
 
     if (action === 'finish') {
       const summaryMatch = text.match(/"(?:summary|answer|message)"\s*:\s*"((?:\\.|[^"\\])*)"/);
-      return {
-        thought,
-        action: 'finish',
-        params: { summary: summaryMatch ? unescapeJsonString(summaryMatch[1]) : text.slice(0, 500) }
-      };
+      if (summaryMatch) {
+        return { thought, action: 'finish', params: { summary: unescapeJsonString(summaryMatch[1]) } };
+      }
+      const keyMatch = /"(?:summary|answer|message)"\s*:\s*"/.exec(text);
+      if (keyMatch) {
+        const start = keyMatch.index + keyMatch[0].length;
+        const tailMatch = text.slice(start).match(/"\s*\}\s*\}\s*(?:```[\s\S]*)?$/);
+        if (tailMatch) {
+          return { thought, action: 'finish', params: { summary: unescapeJsonString(text.slice(start, start + tailMatch.index)) } };
+        }
+      }
+      return { thought, action: 'finish', params: { summary: text.slice(0, 500) } };
     }
 
     if (action === 'execute_command') {
-      const cmdMatch = text.match(/"command"\s*:\s*"((?:\\.|[^"\\])*)"/) ||
-                       text.match(/"cmd"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      const cmdMatch = text.match(/"(?:command|cmd)"\s*:\s*"((?:\\.|[^"\\])*)"/);
       const command = cmdMatch ? unescapeJsonString(cmdMatch[1]) : '';
       return { thought, action: 'execute_command', params: { command } };
     }
@@ -538,24 +715,128 @@ class CodingAgent {
       const filesMatch = text.match(/"files"\s*:\s*\[([\s\S]*?)\]/);
       let files = [];
       if (filesMatch) {
-        files = filesMatch[1].match(/"([^"]+)"/g)?.map(f => f.replace(/"/g, '')) || [];
+        files = filesMatch[1].match(/"([^"]+)"/g)?.map(f => unescapeJsonString(f.slice(1, -1))) || [];
       }
-      const singleFile = text.match(/"file"\s*:\s*"([^"]+)"/);
-      if (singleFile) files.push(singleFile[1]);
+      const singleFile = text.match(/"(?:file|path|file_path|filename)"\s*:\s*"([^"]+)"/);
+      if (singleFile) files.push(unescapeJsonString(singleFile[1]));
       return { thought, action: 'read_files', params: { files } };
     }
 
+    if (action === 'continue_reading') {
+      return { thought, action: 'continue_reading', params: {} };
+    }
+
+    if (action === 'search_code') {
+      const qMatch = text.match(/"(?:query|pattern|text|q)"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      const rMatch = text.match(/"root"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      if (!qMatch) return null;
+      return {
+        thought,
+        action: 'search_code',
+        params: {
+          query: unescapeJsonString(qMatch[1]),
+          root: rMatch ? unescapeJsonString(rMatch[1]) : undefined
+        }
+      };
+    }
+
+    if (action === 'list_dir') {
+      const pMatch = text.match(/"(?:path|dir|file)"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      const dMatch = text.match(/"depth"\s*:\s*(\d+)/);
+      return {
+        thought,
+        action: 'list_dir',
+        params: {
+          path: pMatch ? unescapeJsonString(pMatch[1]) : '.',
+          depth: dMatch ? Number(dMatch[1]) : undefined
+        }
+      };
+    }
+
+    if (action === 'browse_web') {
+      const uMatch = text.match(/"url"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      const qMatch = text.match(/"query"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      return {
+        thought,
+        action: 'browse_web',
+        params: {
+          url: uMatch ? unescapeJsonString(uMatch[1]) : undefined,
+          query: qMatch ? unescapeJsonString(qMatch[1]) : undefined
+        }
+      };
+    }
+
+    if (action === 'read_page') {
+      const sMatch = text.match(/"start_line"\s*:\s*(\d+)/);
+      const eMatch = text.match(/"end_line"\s*:\s*(\d+)/);
+      return {
+        thought,
+        action: 'read_page',
+        params: {
+          start_line: sMatch ? Number(sMatch[1]) : undefined,
+          end_line: eMatch ? Number(eMatch[1]) : undefined
+        }
+      };
+    }
+
+    if (action === 'create_file') {
+      const contentKeyMatch = /"(?:content|code|text)"\s*:\s*"/.exec(text);
+      let file = '';
+      if (contentKeyMatch) {
+        const beforeContent = text.slice(0, contentKeyMatch.index);
+        const fBefore = beforeContent.match(/"(?:file|path|file_path|filename)"\s*:\s*"((?:\\.|[^"\\])*)"/);
+        if (fBefore) file = unescapeJsonString(fBefore[1]).trim();
+      }
+      if (!file) {
+        const allFiles = Array.from(text.matchAll(/"(?:file|path|file_path|filename)"\s*:\s*"((?:\\.|[^"\\])*)"/g));
+        if (allFiles.length) file = unescapeJsonString(allFiles[allFiles.length - 1][1]).trim();
+      }
+
+      let content = null;
+      if (contentKeyMatch) {
+        const cStart = contentKeyMatch.index + contentKeyMatch[0].length;
+        const tailStr = text.slice(cStart);
+        const strictMatch = tailStr.match(/^((?:\\.|[^"\\])*)"\s*(?:,|\})/);
+        if (strictMatch) {
+          content = unescapeJsonString(strictMatch[1]);
+        } else {
+          const nextKeyTail = tailStr.match(/"\s*,\s*"(?:file|path|file_path|filename|overwrite)"\s*:/);
+          const endObjTail =
+            tailStr.match(/"\s*\}\s*\}\s*(?:```[\s\S]*)?$/) ||
+            tailStr.match(/"\s*\}\s*(?:```[\s\S]*)?$/);
+          if (nextKeyTail) {
+            content = unescapeJsonString(tailStr.slice(0, nextKeyTail.index));
+          } else if (endObjTail) {
+            content = unescapeJsonString(tailStr.slice(0, endObjTail.index));
+          }
+        }
+      }
+
+      if (!file || content === null) {
+        return { thought, action: 'create_file', params: {} };
+      }
+      return { thought, action: 'create_file', params: { file, content } };
+    }
+
     if (action === 'patch_file') {
+      const patchesIdx = text.indexOf('"patches"');
+      const parentFileMatch = text.slice(0, patchesIdx !== -1 ? patchesIdx : text.length)
+        .match(/"(?:file|path|file_path|filename)"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      const parentFile = parentFileMatch ? unescapeJsonString(parentFileMatch[1]).trim() : '';
+
       const grab = (re) => Array.from(text.matchAll(re)).map(m => m[1]);
-      const files = grab(/"file"\s*:\s*"((?:\\.|[^"\\])*)"/g);
-      const searches = grab(/"search"\s*:\s*"((?:\\.|[^"\\])*)"/g);
-      const replaces = grab(/"replace"\s*:\s*"((?:\\.|[^"\\])*)"/g);
+      const files = grab(/"(?:file|path|file_path|filename)"\s*:\s*"((?:\\.|[^"\\])*)"/g).map(s => unescapeJsonString(s).trim());
+      const searches = grab(/"(?:search|old|old_code|find)"\s*:\s*"((?:\\.|[^"\\])*)"/g).map(s => unescapeJsonString(s));
+      const replaces = grab(/"(?:replace|new|new_code|replacement)"\s*:\s*"((?:\\.|[^"\\])*)"/g).map(s => unescapeJsonString(s));
+
       const patches = [];
-      for (let i = 0; i < files.length && i < searches.length; i++) {
+      for (let i = 0; i < searches.length; i++) {
+        const f = files[i] || parentFile || (files.length === 1 ? files[0] : '');
+        if (!f || !searches[i]) continue;
         patches.push({
-          file: unescapeJsonString(files[i]),
-          search: unescapeJsonString(searches[i]),
-          replace: i < replaces.length ? unescapeJsonString(replaces[i]) : ''
+          file: f,
+          search: searches[i],
+          replace: i < replaces.length ? replaces[i] : ''
         });
       }
       const seenPatch = new Set();
@@ -565,8 +846,7 @@ class CodingAgent {
         seenPatch.add(k);
         return true;
       });
-      if (uniquePatches.length > 0) return { thought, action: 'patch_file', params: { patches: uniquePatches } };
-      return null;
+      return { thought, action: 'patch_file', params: { patches: uniquePatches } };
     }
 
     return { thought, action, params: {} };
@@ -589,9 +869,11 @@ class CodingAgent {
 
   async run(task, options = {}) {
     this.isStopped = false;
+    this._stoppedBySessionExpiry = false;
+    this._sessionExpiryNotified = false;
     this.pendingChunks = [];
     this.readResume = null;
-    const P = options.provider === 'gemini' ? 'Gemini' : options.provider === 'chatgpt' ? 'ChatGPT' : 'DeepSeek';
+    const P = options.provider === 'gemini' ? 'Gemini' : options.provider === 'chatgpt' ? 'ChatGPT' : options.provider === 'zai' ? 'Z.ai' : 'DeepSeek';
     this.activeTask = String(task || '');
     this.taskIsChange = detectChangeRequest(this.activeTask, options.skill);
     this.turnsExecuted = 0;
@@ -617,6 +899,7 @@ class CodingAgent {
     let lastSearchSignature = null;
     let lastListSignature = null;
     let consecutiveFormatRetries = 0;
+    let consecutiveMalformedRetries = 0;
 
     const isFirstMessage = (options.isFirstMessage !== undefined)
       ? Boolean(options.isFirstMessage)
@@ -633,6 +916,11 @@ class CodingAgent {
     }
     if (options.provider === 'chatgpt' && this.driver?.setThinkEnabled) {
       await this.driver.setThinkEnabled(typeof options.chatgptThink === 'boolean' ? options.chatgptThink : true);
+    }
+    if (options.provider === 'zai') {
+      if (typeof options.zaiThinking === 'string' && this.driver) {
+        this.driver.thinkingLevel = options.zaiThinking;
+      }
     }
 
     const modeInstructions = options.skill && MODE_PROMPTS[options.skill] ? MODE_PROMPTS[options.skill] : '';
@@ -656,7 +944,10 @@ ${projectTree}
 USER TASK:
 ${task}
 
-Respond ONLY with ONE \`\`\`json block (use "read_files" / "search_code" for project files, or "finish" directly for greetings/general replies). Do not ask the user to upload files.`;
+IMPORTANT REMINDER FOR THIS FIRST TURN:
+- You have NO internal/local files inside your chat environment. Do NOT look inside yourself for files and do NOT say you cannot access them.
+- Outputting ONE valid \`\`\`json block IS YOUR ONLY WAY to use tools. MagNum executes your JSON on the user's PC and returns "TOOL RESULT:" in the next turn.
+- Reply ONLY with ONE \`\`\`json block (no text outside it): use "read_files" or "search_code" if this task involves project files, or "finish" directly only for simple greetings/general replies.`;
 
       console.log(`📤 Sending system prompt + task to ${P}...`);
       this.emit('agent_status', { text: this.L().statusSending(P) });
@@ -671,11 +962,12 @@ Respond ONLY with ONE \`\`\`json block (use "read_files" / "search_code" for pro
       initialMessage = `${modeInstructions}NEW USER TASK:
 ${task}
 ${treeSection}
-Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you need project files, or "finish" directly for greetings/general replies).`;
+Reply ONLY with ONE \`\`\`json block (no text outside it). Outputting JSON IS your ONLY way to use tools on the user's PC (use "read_files" / "search_code" to inspect workspace files, or "finish" directly only for simple greetings/general replies).`;
       console.log('📤 Sending FOLLOW-UP task only (system prompt already in context)...');
       this.emit('agent_status', { text: this.L().statusSendingFollowup(P) });
     }
 
+    try {
     await new Promise(r => setTimeout(r, Math.floor(Math.random() * 700) + 700));
     if (this.isStopped) return;
 
@@ -752,6 +1044,15 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
           if (waitErr.code === 'CHATGPT_LOGIN_REQUIRED' || (waitErr.message && waitErr.message.includes('CHATGPT_LOGIN_REQUIRED'))) {
             throw waitErr;
           }
+          if (waitErr.code === 'ZAI_RATE_LIMIT' || (waitErr.message && waitErr.message.includes('ZAI_RATE_LIMIT'))) {
+            console.warn('⚠️ Z.ai rate limit / quota reached — stopping task with a clear notice.');
+            rateLimitStop = true;
+            rateLimitProvider = 'zai';
+            break;
+          }
+          if (waitErr.code === 'ZAI_LOGIN_REQUIRED' || (waitErr.message && waitErr.message.includes('ZAI_LOGIN_REQUIRED'))) {
+            throw waitErr;
+          }
           if (waitErr.code === 'LENGTH_LIMIT_REACHED' || (waitErr.message && waitErr.message.includes('LENGTH_LIMIT_REACHED'))) {
             if (rateLimitAttempts >= MAX_RATE_LIMIT_RETRIES) {
               throw new Error(this.L().errRatePersisted);
@@ -786,11 +1087,14 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
 
       if (rateLimitStop) {
         const rlProvider = rateLimitProvider === 'chatgpt' ? 'chatgpt'
+          : (rateLimitProvider === 'zai' ? 'zai'
           : (rateLimitProvider === 'gemini' ? 'gemini'
-          : (options.provider === 'chatgpt' ? 'chatgpt' : 'gemini'));
+          : (options.provider === 'chatgpt' ? 'chatgpt' : options.provider === 'zai' ? 'zai' : 'gemini')));
         this.emit('provider_rate_limit', { provider: rlProvider });
         if (rlProvider === 'gemini') this.emit('gemini_rate_limit', { provider: 'gemini' });
-        const msg = rlProvider === 'chatgpt' ? L.rateLimitChatGpt : L.rateLimitGemini;
+        const msg = rlProvider === 'chatgpt' ? L.rateLimitChatGpt
+          : rlProvider === 'zai' ? L.rateLimitZai
+          : L.rateLimitGemini;
         this.emit('agent_status', { text: this.L().statusRateStop(P) });
         this.emit('agent_message', { role: 'agent', text: msg, thought: '', action: 'finish' });
         this.emit('task_finished', { summary: msg, outcome: 'failed' });
@@ -810,12 +1114,14 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
       const decision = this.parseResponse(response);
 
       if (!decision || !decision.action) {
-        if ((options.provider === 'gemini' || options.provider === 'chatgpt') && looksLikeRateLimit(response)) {
+        if ((options.provider === 'gemini' || options.provider === 'chatgpt' || options.provider === 'zai') && looksLikeRateLimit(response)) {
           console.warn('⚠️ Plain-text rate-limit response detected — stopping without retry.');
           const rlProvider = options.provider;
           this.emit('provider_rate_limit', { provider: rlProvider });
           if (rlProvider === 'gemini') this.emit('gemini_rate_limit', { provider: 'gemini' });
-          const msg = rlProvider === 'chatgpt' ? L.rateLimitChatGpt : L.rateLimitGemini;
+          const msg = rlProvider === 'chatgpt' ? L.rateLimitChatGpt
+            : rlProvider === 'zai' ? L.rateLimitZai
+            : L.rateLimitGemini;
           this.emit('agent_status', { text: this.L().statusRateStop(P) });
           this.emit('agent_message', { role: 'agent', text: msg, thought: '', action: 'finish' });
           this.emit('task_finished', { summary: msg, outcome: 'failed' });
@@ -833,13 +1139,14 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
         await this.randomDelay(2000, 3500, 'Format Retry');
         if (this.isStopped) break;
 
-        const formatRetryMsg =
-          `Your last reply was plain text instead of a \`\`\`json block.\n` +
-          `Do NOT ask the user to upload files — MagNum runs your JSON locally.\n` +
-          `Output ONLY ONE \`\`\`json block:\n` +
+         const formatRetryMsg =
+           `Your last reply was plain text instead of a \`\`\`json block.\n` +
+           `CRITICAL: Every response (including greetings and the first turn) MUST be ONLY ONE valid \`\`\`json block with NO text outside it.\n` +
+           `Use ONLY standard ASCII double quotes (") — NEVER use « » or “ ” in JSON.\n` +
+           `You have NO internal access to files — outputting a \`\`\`json action block IS your ONLY way to use tools on the user's workspace.\n` +
           (this.taskIsChange
-            ? `\`\`\`json\n{"thought": "Inspect target file", "action": "read_files", "params": {"files": ["path/to/file"]}}\n\`\`\`\n` + taskReminderBlock(this.activeTask)
-            : `\`\`\`json\n{"thought": "Answer user", "action": "finish", "params": {"summary": "Your answer here"}}\n\`\`\``);
+            ? `Inspect or search the workspace now:\n\`\`\`json\n{"thought": "Inspect target file", "action": "read_files", "params": {"files": ["path/from/tree"]}}\n\`\`\`\n` + taskReminderBlock(this.activeTask)
+            : `If you need to inspect workspace files, call "read_files" or "search_code" JSON. Otherwise reply with "finish" JSON:\n\`\`\`json\n{"thought": "Reply to user", "action": "finish", "params": {"summary": "Your Markdown answer"}}\n\`\`\``);
 
         lastSentMessage = formatRetryMsg;
         await this.driver.sendMessage(formatRetryMsg, { provider: options.provider, lang: this.lang });
@@ -857,16 +1164,24 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
         const rawSummary = decision.params?.summary || decision.params?.answer || decision.params?.message || '';
         const noSummary = !String(rawSummary).trim();
         const confused = CONFUSED_FINISH_RE.test(String(rawSummary)) || CONFUSED_FINISH_RE.test(fullThought);
-        const premature = this.taskIsChange && this.mutationsApplied === 0 &&
-          (noSummary || confused || this.turnsExecuted <= 2) && this.prematureFinishRetries < 2;
+        const premature = (
+          (this.taskIsChange && this.mutationsApplied === 0 && (noSummary || confused || this.turnsExecuted <= 2)) ||
+          (this.readsDelivered === 0 && confused)
+        ) && this.prematureFinishRetries < 2;
         if (premature) {
           this.prematureFinishRetries++;
-          console.warn(`🛑 finish rejected (${this.prematureFinishRetries}/2): change task, zero edits, noSummary=${noSummary}, confused=${confused}.`);
+          console.warn(`🛑 finish rejected (${this.prematureFinishRetries}/2): reads=${this.readsDelivered}, edits=${this.mutationsApplied}, noSummary=${noSummary}, confused=${confused}.`);
           this.emit('agent_status', { text: this.L().statusIncompleteRetry });
-          const corrective =
-            `Your "finish" was rejected because this is a code-change task and 0 edits have been applied${noSummary ? ' (summary was empty)' : ''}.\n` +
-            `Do NOT ask the user to upload files or clarify. Reply ONLY with the next \`\`\`json action ("read_files", "search_code", "patch_file", or "create_file").` +
-            taskReminderBlock(this.activeTask);
+          const corrective = confused
+            ? `Your "finish" was rejected because you claimed you cannot access files or asked the user to upload/provide them.\n` +
+              `CRITICAL: Do NOT look for files inside your own environment. The files in PROJECT FILE TREE live on the user's PC, and outputting JSON IS your ONLY tool to read/search/edit them.\n` +
+              `MagNum will execute your JSON locally and return "TOOL RESULT:" in the next message.\n` +
+              `Reply ONLY with ONE \`\`\`json block right now (use "read_files" or "search_code"):\n` +
+              `\`\`\`json\n{"thought": "Read relevant project files", "action": "read_files", "params": {"files": ["path/from/tree"]}}\n\`\`\`\n` +
+              taskReminderBlock(this.activeTask)
+            : `Your "finish" was rejected because this is a code-change task and 0 edits have been applied${noSummary ? ' (summary was empty)' : ''}.\n` +
+              `Do NOT ask the user to upload files or clarify. Reply ONLY with the next \`\`\`json action ("read_files", "search_code", "patch_file", or "create_file").` +
+              taskReminderBlock(this.activeTask);
           await this.randomDelay(1500, 2500, 'Contract Enforcement');
           if (this.isStopped) break;
           lastSentMessage = corrective;
@@ -893,18 +1208,28 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
         let files = [];
         let ranges = {};
         if (decision.action === 'read_file') {
-          const singleFile = decision.params?.file;
+          const singleFile = decision.params?.file || decision.params?.path || decision.params?.file_path || decision.params?.filename;
           if (singleFile) {
-            files = [singleFile];
+            files = [String(singleFile).trim()];
             if (decision.params.start_line || decision.params.end_line) {
-              ranges[singleFile] = { start_line: decision.params.start_line, end_line: decision.params.end_line };
+              ranges[files[0]] = { start_line: decision.params.start_line, end_line: decision.params.end_line };
             }
           }
         } else {
-          files = decision.params?.files || [];
+          const rawFiles = decision.params?.files || decision.params?.paths;
+          if (Array.isArray(rawFiles)) {
+            files = rawFiles.filter(f => typeof f === 'string' && f.trim()).map(f => f.trim());
+          } else if (typeof decision.params?.file === 'string' && decision.params.file.trim()) {
+            files = [decision.params.file.trim()];
+          } else if (typeof decision.params?.path === 'string' && decision.params.path.trim()) {
+            files = [decision.params.path.trim()];
+          }
           ranges = decision.params?.ranges || {};
         }
 
+        if (files.length === 0) {
+          toolFeedback = 'TOOL RESULT: Error - "files" list was empty. Provide non-empty workspace paths, e.g. {"action": "read_files", "params": {"files": ["path/to/file"]}}.';
+        } else {
         const currentSignature = files.map(f => {
           const r = ranges[f];
           return `${f}:${r ? `${r.start_line || 1}-${r.end_line || 'end'}` : 'FULL'}`;
@@ -949,6 +1274,7 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
           });
           this.readsDelivered++;
           toolFeedback = chunk.formattedMessage;
+        }
         }
       }
       else if (decision.action === 'search_code') {
@@ -1029,31 +1355,50 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
       else if (decision.action === 'patch_file') {
         lastReadSignature = null;
         let patchResult;
-        let patchesList = [];
 
+        const parentFile = String(
+          decision.params?.file || decision.params?.path || decision.params?.file_path || decision.params?.filename || decision.file || ''
+        ).trim();
+        let rawPatches = [];
         if (Array.isArray(decision.params?.patches) && decision.params.patches.length > 0) {
-          patchesList = decision.params.patches;
-        } else if (decision.params?.file && decision.params?.search) {
-          patchesList = [{
-            file: decision.params.file,
-            search: decision.params.search,
-            replace: decision.params.replace
-          }];
+          rawPatches = decision.params.patches;
+        } else if (decision.params && (parentFile || decision.params.search || decision.params.old || decision.params.old_code || decision.params.find)) {
+          rawPatches = [decision.params];
         }
 
+        const patchesList = rawPatches
+          .filter(p => p && typeof p === 'object')
+          .map(p => ({
+            file: String(p.file || p.path || p.file_path || p.filename || parentFile || '').trim(),
+            search: typeof p.search === 'string' ? p.search : (typeof p.old === 'string' ? p.old : (typeof p.old_code === 'string' ? p.old_code : (typeof p.find === 'string' ? p.find : ''))),
+            replace: typeof p.replace === 'string' ? p.replace : (typeof p.new === 'string' ? p.new : (typeof p.new_code === 'string' ? p.new_code : (typeof p.replacement === 'string' ? p.replacement : '')))
+          }))
+          .filter(p => p.file && p.search);
+
         if (patchesList.length === 0) {
-          console.warn('⚠️ patch_file arrived with no recoverable patches (malformed/truncated JSON). Requesting resend...');
+          consecutiveMalformedRetries++;
+          if (consecutiveMalformedRetries > 2) {
+            const limitMsg = this.L().unusableRespMsg;
+            this.emit('agent_message', { role: 'agent', text: limitMsg, thought: '', action: 'finish' });
+            this.emit('task_finished', { summary: limitMsg });
+            taskFinished = true;
+            break;
+          }
+          console.warn('⚠️ patch_file arrived with missing file path or malformed/truncated JSON. Requesting resend...');
           await this.randomDelay(1200, 2200, 'Patch Parse Retry');
           if (this.isStopped) break;
-          const retryMsg =
-            `Your previous patch_file JSON could not be parsed. Re-send the SAME patches inside ONE valid \`\`\`json block (escape newlines as \\n and quotes as \\").\n` +
-            (this.taskIsChange ? taskReminderBlock(this.activeTask) : '');
+           const retryMsg =
+             `Your previous patch_file JSON could not be parsed or was missing "file"/"search".\n` +
+             `Put your reply inside ONE fenced \`\`\`json code block on its own lines using ONLY standard ASCII quotes (") — NEVER « » or „ “ (escape newlines as \`\\n\` and double quotes as \`\\"\`):\n` +
+             `\`\`\`json\n{\n  "thought": "Apply patches",\n  "action": "patch_file",\n  "params": {\n    "patches": [{"file": "...", "search": "...", "replace": "..."}]\n  }\n}\n\`\`\`\n` +
+             (this.taskIsChange ? taskReminderBlock(this.activeTask) : '');
           this.emit('agent_status', { text: this.L().statusMalformedRetry });
           lastSentMessage = retryMsg;
           await this.driver.sendMessage(retryMsg, { provider: options.provider, lang: this.lang });
           continue;
         }
 
+        consecutiveMalformedRetries = 0;
         const isAutoApply = Boolean(options.autoApplyPatch);
 
         if (!isAutoApply && patchesList.length > 0) {
@@ -1117,7 +1462,35 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
         toolFeedback = `TOOL RESULT:\n\`\`\`json\n${JSON.stringify({ ...patchResult, details: patchResult.details.map(({ file, success, message }) => ({ file, success, message })) }, null, 2)}\n\`\`\``;
       }
       else if (decision.action === 'create_file') {
-        const { file, content } = decision.params;
+        const file = String(
+          decision.params?.file || decision.params?.path || decision.params?.file_path || decision.params?.filename || decision.file || ''
+        ).trim();
+        const content = decision.params?.content ?? decision.params?.code ?? decision.params?.text;
+
+        if (!file || typeof content !== 'string') {
+          consecutiveMalformedRetries++;
+          if (consecutiveMalformedRetries > 2) {
+            const limitMsg = this.L().unusableRespMsg;
+            this.emit('agent_message', { role: 'agent', text: limitMsg, thought: '', action: 'finish' });
+            this.emit('task_finished', { summary: limitMsg });
+            taskFinished = true;
+            break;
+          }
+          console.warn('⚠️ create_file arrived with missing file path or malformed/truncated JSON. Requesting resend...');
+          await this.randomDelay(1200, 2200, 'Create File Parse Retry');
+          if (this.isStopped) break;
+           const retryMsg =
+             `Your previous create_file JSON could not be parsed or was missing "file"/"content".\n` +
+             `Put your reply inside ONE fenced \`\`\`json code block on its own lines using ONLY standard ASCII quotes (") — NEVER « » or „ “ (escape newlines as \`\\n\` and double quotes as \`\\"\`):\n` +
+             `\`\`\`json\n{\n  "thought": "Create file",\n  "action": "create_file",\n  "params": {"file": "...", "content": "..."}\n}\n\`\`\`\n` +
+             (this.taskIsChange ? taskReminderBlock(this.activeTask) : '');
+          this.emit('agent_status', { text: this.L().statusMalformedRetry });
+          lastSentMessage = retryMsg;
+          await this.driver.sendMessage(retryMsg, { provider: options.provider, lang: this.lang });
+          continue;
+        }
+
+        consecutiveMalformedRetries = 0;
         console.log(`📄 Creating file: ${file}`);
         this.emit('agent_message', {
           role: 'agent',
@@ -1227,7 +1600,7 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
       await this.randomDelay(3000, 7000, 'Pacing');
       if (this.isStopped) break;
 
-      toolFeedback += `\n\nReply ONLY with ONE \`\`\`json block (next action or "finish" with Markdown "summary").`;
+      toolFeedback += `\n\nReply ONLY with ONE fenced \`\`\`json code block (first line MUST be \`\`\`json, last line MUST be \`\`\`; NEVER start directly with { and use ONLY standard ASCII quotes ").`;
       if (this.taskIsChange && this.mutationsApplied === 0) {
         toolFeedback += taskReminderBlock(this.activeTask);
       }
@@ -1244,10 +1617,11 @@ Reply ONLY with ONE \`\`\`json block (use "read_files" / "search_code" if you ne
       lastSentMessage = toolFeedback;
       await this.driver.sendMessage(toolFeedback, { provider: options.provider, lang: this.lang });
     }
+    } finally {
+      if (this.driver) this.driver._onCaptcha = null;
+    }
 
-    if (this.driver) this.driver._onCaptcha = null;
-
-    if (this.isStopped) {
+    if (this.isStopped && !this._stoppedBySessionExpiry) {
       this.emit('task_stopped', { message: this.L().statusStopped });
     }
   }

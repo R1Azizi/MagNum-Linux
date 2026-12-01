@@ -372,8 +372,19 @@ class DeepSeekDriver {
   }
 
   async findInputElement() {
-    const selectors = ['#chat-input', 'textarea#chat-input', 'textarea', '[contenteditable="true"]'];
+    const selectors = [
+      'textarea[placeholder*="DeepSeek" i]',
+      'textarea[placeholder*="Message" i]',
+      '#chat-input',
+      'textarea#chat-input',
+      'textarea',
+      '[contenteditable="true"]'
+    ];
     for (const sel of selectors) {
+      const loc = this.page.locator(sel).last();
+      if (await loc.isVisible({ timeout: 150 }).catch(() => false)) return loc;
+    }
+    for (const sel of ['#chat-input, textarea', '[contenteditable="true"]']) {
       const loc = this.page.locator(sel).last();
       if (await loc.isVisible({ timeout: 1000 }).catch(() => false)) return loc;
     }
@@ -425,7 +436,8 @@ class DeepSeekDriver {
             if (!el) continue;
             let scope = el;
             for (let up = 0; up < 6 && scope; up++) {
-              const b = Array.from(scope.querySelectorAll('button, div[role="button"]')).find(isRemove);
+              const b = Array.from(scope.querySelectorAll('button, div[role="button"]')).find(isRemove)
+                || scope.querySelector('div._8402d8c[tabindex="0"]');
               if (b) { b.click(); return true; }
               scope = scope.parentElement;
             }
@@ -439,6 +451,108 @@ class DeepSeekDriver {
   }
 
   
+  async _getComposerState() {
+    if (!this.page || this.page.isClosed()) return null;
+    return await this.page.evaluate(() => {
+      const ta = Array.from(document.querySelectorAll('#chat-input, textarea, [contenteditable="true"]'))
+        .reverse()
+        .find(e => {
+          const r = e.getBoundingClientRect();
+          const st = window.getComputedStyle(e);
+          return r && r.width > 10 && r.height > 10 && st.display !== 'none' && st.visibility !== 'hidden';
+        });
+      if (!ta) return null;
+
+      let toolbarHost = ta.parentElement;
+      for (let i = 0; i < 5 && toolbarHost; i++) {
+        if (toolbarHost.querySelector('.ds-button--primary.ds-button--circle')) break;
+        toolbarHost = toolbarHost.parentElement;
+      }
+      const composerShell = (toolbarHost && toolbarHost.parentElement) || toolbarHost || document.body;
+
+      const val = ((ta.value !== undefined ? ta.value : ta.innerText) || '').replace(/\u00a0/g, ' ');
+      const beforeTa = (node) => (ta.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
+
+      const pasteOrigBtns = Array.from(composerShell.querySelectorAll('button')).filter(b =>
+        beforeTa(b) && /paste original|вставить оригинал|粘贴原文/i.test((b.innerText || b.textContent || '').trim())
+      );
+
+      const rawCards = Array.from(composerShell.querySelectorAll('.ds-animated-size-item, ._25c7358')).filter(el => {
+        if (!beforeTa(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r && r.width > 10 && r.height > 10;
+      });
+      const topCards = rawCards.filter(el => !rawCards.some(o => o !== el && o.contains(el)));
+
+      const pastedLabels = Array.from(composerShell.querySelectorAll('div, span')).filter(el =>
+        el.children.length === 0 &&
+        beforeTa(el) &&
+        /^pasted text(?:\.txt)?$/i.test((el.textContent || '').trim())
+      );
+
+      const pastedCount = Math.max(pasteOrigBtns.length, pastedLabels.length);
+      const cardCount = Math.max(topCards.length, pastedCount);
+
+      const sendBtn = Array.from(composerShell.querySelectorAll('div[role="button"], button')).reverse().find(b => {
+        const cls = (b.className || '').toString();
+        return cls.includes('ds-button--primary') && cls.includes('ds-button--circle');
+      });
+      const sendReady = sendBtn ? Boolean(
+        !sendBtn.hasAttribute('disabled') &&
+        sendBtn.getAttribute('aria-disabled') !== 'true' &&
+        !(sendBtn.className || '').toString().includes('ds-button--disabled')
+      ) : null;
+
+      return {
+        val,
+        valLen: val.trim().length,
+        pastedCount,
+        cardCount,
+        sendReady
+      };
+    }).catch(() => null);
+  }
+
+  async _waitForPasteAccepted(preSnap, expectedText, timeoutMs = 1500) {
+    const deadline = Date.now() + timeoutMs;
+    const expected = expectedText.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').trim();
+    while (Date.now() < deadline) {
+      if (this.isAborted || !this.page || this.page.isClosed()) return false;
+      const snap = await this._getComposerState();
+      if (snap) {
+        if (snap.pastedCount > preSnap.pastedCount || snap.cardCount > preSnap.cardCount) {
+          return true;
+        }
+        if (snap.val.trim() === expected) {
+          return true;
+        }
+      }
+      await this.page.waitForTimeout(80);
+    }
+    return false;
+  }
+
+  async _dispatchSyntheticPaste(text) {
+    return await this.page.evaluate((content) => {
+      const el = Array.from(document.querySelectorAll('#chat-input, textarea, [contenteditable="true"]'))
+        .reverse()
+        .find(e => {
+          const r = e.getBoundingClientRect();
+          return r && r.width > 10 && r.height > 10;
+        });
+      if (!el) return false;
+      el.focus();
+      try {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', content);
+        el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+        return true;
+      } catch {
+        return false;
+      }
+    }, text).catch(() => false);
+  }
+
   async sendMessage(text, options = {}) {
     this.assertSendTarget?.();
     if (options.lang) this.lang = options.lang === 'fa' ? 'fa' : 'en';
@@ -490,45 +604,74 @@ class DeepSeekDriver {
     await this.page.waitForTimeout(Math.floor(Math.random() * 140) + 120);
 
     const fullText = String(text);
+    const before = await this._getComposerState();
+    if (before?.valLen) {
+      this.assertSendTarget?.();
+      await this.page.keyboard.press('ControlOrMeta+a');
+      await this.page.keyboard.press('Backspace');
+    }
+    const baseline = { pastedCount: before?.pastedCount || 0, cardCount: before?.cardCount || 0 };
+    const composerHasContent = async () => {
+      const current = await this._getComposerState();
+      return Boolean(current && (current.valLen > 0 ||
+        current.pastedCount > baseline.pastedCount || current.cardCount > baseline.cardCount));
+    };
+    this.assertSendTarget?.();
+    const pasteAccepted = fullText.length > 80 && await this._dispatchSyntheticPaste(fullText)
+      && await this._waitForPasteAccepted(baseline, fullText, 1000);
 
-    try {
-      if (fullText.length <= 80 && !fullText.includes('\n') && !fullText.includes('\r')) {
-        await this.page.keyboard.type(fullText, { delay: Math.floor(Math.random() * 25) + 22 });
-      } else {
-        const CHUNK = 900;
-        for (let i = 0; i < fullText.length; i += CHUNK) {
-          if (this.isAborted) break;
-          await this.page.keyboard.insertText(fullText.slice(i, i + CHUNK));
-          if (i + CHUNK < fullText.length) {
-            await this.page.waitForTimeout(Math.floor(Math.random() * 35) + 20);
+    if (!pasteAccepted) {
+      try {
+        if (fullText.length <= 80 && !fullText.includes('\n') && !fullText.includes('\r')) {
+          await this.page.keyboard.type(fullText, { delay: Math.floor(Math.random() * 25) + 22 });
+        } else {
+          const CHUNK = 900;
+          for (let i = 0; i < fullText.length; i += CHUNK) {
+            if (this.isAborted) break;
+            this.assertSendTarget?.();
+            await this.page.keyboard.insertText(fullText.slice(i, i + CHUNK));
+            if (i + CHUNK < fullText.length) {
+              await this.page.waitForTimeout(Math.floor(Math.random() * 35) + 20);
+            }
           }
         }
+      } catch (e) {}
+
+      const isWritten = await this.page.evaluate((expectedLen) => {
+        const el = document.querySelector('#chat-input, textarea');
+        const val = el ? (el.value || el.innerText || '') : '';
+        return val.trim().length >= Math.min(expectedLen * 0.7, 30);
+      }, fullText.length);
+
+      if (!isWritten) {
+        this.assertSendTarget?.();
+        await this.page.evaluate((content) => {
+          const el = document.querySelector('#chat-input') || document.querySelector('textarea');
+          if (!el) return;
+          el.focus();
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
+            || Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+          if (setter) setter.call(el, content);
+          else el.value = content;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }, fullText);
+        await this.page.waitForTimeout(220);
       }
-    } catch (e) {}
-
-    const isWritten = await this.page.evaluate((expectedLen) => {
-      const el = document.querySelector('#chat-input, textarea');
-      const val = el ? (el.value || el.innerText || '') : '';
-      return val.trim().length >= Math.min(expectedLen * 0.7, 30);
-    }, fullText.length);
-
-    if (!isWritten) {
-      await this.page.evaluate((content) => {
-        const el = document.querySelector('#chat-input') || document.querySelector('textarea');
-        if (!el) return;
-        el.focus();
-        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
-          || Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-        if (setter) setter.call(el, content);
-        else el.value = content;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-      }, fullText);
-      await this.page.waitForTimeout(220);
     }
 
     await this.page.waitForTimeout(Math.floor(Math.random() * 350) + 320);
 
+    if (pasteAccepted) {
+      const deadline = Date.now() + 15000;
+      let state = await this._getComposerState();
+      while (state?.sendReady === false && Date.now() < deadline) {
+        this.assertSendTarget?.();
+        if (this.isAborted) throw new Error(this.t('cancelled'));
+        await this.page.waitForTimeout(150);
+        state = await this._getComposerState();
+      }
+    }
     const isSent = await this.clickSendButton();
     if (!isSent) {
       await input.focus();
@@ -540,10 +683,6 @@ class DeepSeekDriver {
 
     let postCheck = await this.extractLiveState();
     if (postCheck?.hasActiveCaptcha) postCheck = await waitForVerification();
-    const composerHasContent = () => this.page.evaluate(() => {
-      const el = document.querySelector('#chat-input, textarea');
-      return Boolean(el && (el.value || el.innerText || '').trim());
-    });
     const sawNewTurn = state => state && (state.isStopButtonActive ||
       state.userCount > this._baseline.userCount ||
       (state.lastUserKey && state.lastUserKey !== this._baseline.lastUserKey));
@@ -793,17 +932,19 @@ class DeepSeekDriver {
 
         const url = location.href || '';
         const ph = (el) => (el.getAttribute && (el.getAttribute('placeholder') || '')) || '';
-        const inputs = Array.from(document.querySelectorAll('input'));
-        const phoneOrEmail = inputs.some(i => /phone|email|mobile/i.test(ph(i)));
-        const password = inputs.some(i => i.type === 'password' || /password/i.test(ph(i)));
-        const codeInput = inputs.some(i => /code|otp|verification/i.test(ph(i)));
+        const inputs = Array.from(document.querySelectorAll('input'))
+          .filter(i => visible(i) && !i.closest('.ds-markdown'));
+        const phoneOrEmail = inputs.some(i => /phone|email|mobile|手机|邮箱/i.test(ph(i)));
+        const password = inputs.some(i => i.type === 'password' || /password|密码/i.test(ph(i)));
+        const codeInput = inputs.some(i => /code|otp|verification|验证码/i.test(ph(i)));
         const loginBtn = Array.from(document.querySelectorAll('div[role="button"], button, a')).some(el => {
+          if (!visible(el) || el.closest('.ds-markdown, pre, code')) return false;
           const t = (el.innerText || el.textContent || '').trim();
-          return /^(log in|sign in|log in with google|continue with google|send code)$/i.test(t);
+          return /^(log in|sign in|log in with google|continue with google|login with apple|send code|登录)$/i.test(t);
         });
-        const authForm = !!document.querySelector(
-          '.ds-auth-form-wrapper, .ds-sign-in-form-wrapper, .ds-sign-in-form__main'
-        );
+        const authForm = Array.from(document.querySelectorAll(
+          '.ds-auth-form-wrapper, .ds-sign-in-form-wrapper, .ds-sign-up-form-wrapper, .ds-sign-in-form__main, .ds-auth-form__main-hero'
+        )).some(visible);
         const rawToken = localStorage.getItem('userToken');
         let hasToken = false;
         if (rawToken) {
@@ -1042,10 +1183,8 @@ class DeepSeekDriver {
         if (captchaJustResolved && !sawRunning && !state.hasRetryButton && !state.hasNetworkError) {
           captchaWaitTicks++;
           if (captchaWaitTicks === 6) {
-            const unsent = await this.page.evaluate(() => {
-              const el = document.querySelector('#chat-input, textarea');
-              return el && (el.value || el.innerText || '').trim().length > 5;
-            }).catch(() => false);
+            const composer = await this._getComposerState();
+            const unsent = composer && (composer.valLen > 0 || composer.pastedCount > 0);
             if (unsent) {
               await this.clickSendButton();
             }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { GitBranch, Heart } from 'lucide-react';
 import { alertDialog } from '../modals/AppDialog';
 import { Language, translations } from '../../i18n/translations';
@@ -26,6 +26,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
   lang = 'en'
 }) => {
   const [openMenu, setOpenMenu] = useState<'file' | 'edit' | 'view' | 'help' | null>(null);
+  const viewButton = useRef<HTMLButtonElement>(null);
   const t = translations[lang];
   const isFa = lang === 'fa';
   const menuDir = isFa ? 'rtl' : 'ltr';
@@ -130,6 +131,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
 
         <div style={{ position: 'relative' }}>
           <button
+            ref={viewButton}
             onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === 'view' ? null : 'view'); }}
             style={{
               background: openMenu === 'view' ? 'var(--bg-surface-hover)' : 'transparent',
@@ -160,7 +162,10 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
                 <span>{t.tabTerminal}</span> <span className="shortcut-text" dir="ltr">Ctrl+J</span>
               </div>
               <div className="dropdown-divider" />
-              <div className="dropdown-item" onClick={onOpenFilters}>
+              <div className="dropdown-item" onClick={() => {
+                viewButton.current?.focus();
+                onOpenFilters();
+              }}>
                 <span>{t.filterSettings}</span> <span className="shortcut-text" dir="ltr">Ctrl+,</span>
               </div>
             </div>

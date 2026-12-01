@@ -211,6 +211,7 @@ test('built compact Android UI preserves review and supports bounded file previe
     window.isTauri = true;
     localStorage.setItem('magnum_lang', 'fa');
     localStorage.setItem('magnum_autopatch', '0');
+    localStorage.setItem('magnum_default_provider', 'zai');
     const folder = 'content://fixture/project';
     const other = 'content://fixture/other';
     const chat = '/a/chat/s/ui-test';
@@ -367,6 +368,7 @@ test('built compact Android UI preserves review and supports bounded file previe
   if (!ui) return;
   const composer = ui.locator('main textarea');
   const workspace = ui.locator('.android-workspace');
+  assert.equal(await ui.getByText('Z.ai', { exact: true }).count(), 0);
   const send = ui.getByRole('button', { name: 'ارسال', exact: true });
   await workspace.getByRole('button', { name: 'باز کردن پوشه', exact: true }).click();
   await workspace.getByText('fixture-project', { exact: true }).waitFor();
@@ -413,6 +415,17 @@ test('built compact Android UI preserves review and supports bounded file previe
   await resume();
   assert.equal(await reviewEntry.getAttribute('aria-expanded'), 'false');
 
+  await composer.evaluate(el => { window.liveComposer = el; el.focus(); });
+  await ui.keyboard.press('Control+,');
+  const dialog = ui.getByRole('dialog', { name: 'تنظیمات و فیلترها' });
+  await dialog.waitFor();
+  assert.ok(await dialog.evaluate(el => el.contains(document.activeElement)));
+  assert.equal(await dialog.locator(':scope > div').evaluate(el => getComputedStyle(el).flexDirection), 'column');
+  assert.equal(await composer.evaluate(el => el === window.liveComposer && !!el.closest('[inert]')), true);
+  await ui.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await composer.evaluate(el => el === window.liveComposer), true);
+  assert.equal(await ui.evaluate(() => document.activeElement === window.liveComposer), true);
   await ui.getByRole('button', { name: 'نمایش', exact: true }).click();
   await ui.locator('.dropdown-item').getByText('تنظیمات و فیلترها', { exact: true }).click();
   const settings = ui.getByPlaceholder('جستجو در تنظیمات...');
@@ -860,4 +873,32 @@ test('Android recovery keeps the selected chat independent and holds an unknown 
       submissions: sessionStorage.getItem('submissions') };
   }), { prompt: 'observed', boundary: 'unknown', target: ['old.lua'], nextColumn: 18,
     stop: 'requested', outcome: 'interrupted', noticeCount: 1, submissions: null });
+});
+
+test('Android settings preserve missing and saved command approval preferences', async t => {
+  const ui = await openUI(t, { userAgent: androidUA }, androidHistoryUI);
+  if (!ui) return;
+  await ui.addInitScript(() => {
+    const saved = new URLSearchParams(location.search).get('approval');
+    if (saved === null) localStorage.removeItem('magnum_cmdapproval');
+    else localStorage.setItem('magnum_cmdapproval', saved);
+    localStorage.setItem('magnum_default_provider', 'zai');
+  });
+  for (const [saved, expected] of [[null, '1'], ['1', '1'], ['0', '0']]) {
+    await ui.goto(origin + (saved === null ? '/' : '/?approval=' + saved));
+    const view = ui.getByRole('button', { name: 'View', exact: true });
+    await view.click();
+    await ui.locator('.dropdown-item').getByText('Settings & Filters', { exact: true }).click();
+    const settings = ui.getByRole('dialog', { name: 'Settings & Filters' });
+    await settings.locator('aside').getByText('Agents', { exact: true }).click();
+    const autoRun = settings.getByText('Auto-Run Commands', { exact: true }).locator('../..').getByRole('checkbox');
+    assert.equal(await autoRun.isChecked(), expected === '0');
+    assert.equal(await ui.evaluate(() => localStorage.getItem('magnum_cmdapproval')), expected);
+    await settings.locator('aside').getByText('Models', { exact: true }).click();
+    await settings.getByText('DeepSeek', { exact: true }).first().waitFor();
+    assert.equal(await settings.getByText(/Z\.ai|Reasoning Effort/).count(), 0);
+    await ui.keyboard.press('Escape');
+    await settings.waitFor({ state: 'hidden' });
+    assert.equal(await view.evaluate(el => document.activeElement === el), true);
+  }
 });

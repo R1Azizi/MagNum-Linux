@@ -87,6 +87,20 @@ export default function App() {
 
   const [isFilterModalOpen, setIsFilterModalOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const settingsOverlay = useRef<HTMLDivElement>(null);
+  const settingsOpener = useRef<HTMLElement | null>(null);
+  const openSettings = useCallback(() => {
+    settingsOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setIsSettingsOpen(true);
+  }, []);
+  const closeSettings = useCallback(() => setIsSettingsOpen(false), []);
+  useEffect(() => {
+    if (isSettingsOpen) settingsOverlay.current?.querySelector('button')?.focus();
+    else {
+      settingsOpener.current?.focus();
+      settingsOpener.current = null;
+    }
+  }, [isSettingsOpen]);
   const [autoApplyPatch, setAutoApplyPatch] = useState<boolean>(() => {
     const saved = localStorage.getItem('magnum_autopatch');
     return saved === null ? true : saved === '1';
@@ -167,6 +181,8 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     setGeminiThinking,
     chatgptThink,
     setChatgptThink,
+    zaiThinking,
+    setZaiThinking,
     termLines,
     termCwd,
     sendTerminalInput,
@@ -192,6 +208,11 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const order: ('low' | 'medium' | 'high')[] = ['low', 'medium', 'high'];
     setGeminiThinking(order[(order.indexOf(geminiThinking) + 1) % 3]);
   }, [geminiThinking, setGeminiThinking]);
+
+  const cycleZaiThinking = useCallback(() => {
+    const order: ('low' | 'high' | 'max')[] = ['low', 'high', 'max'];
+    setZaiThinking(order[(order.indexOf(zaiThinking) + 1) % 3]);
+  }, [zaiThinking, setZaiThinking]);
 
   const handleOpenFolder = useCallback(async () => {
     if (isAndroid) {
@@ -240,6 +261,13 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
+      if (isSettingsOpen) {
+        if (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.key === ',')) {
+          e.preventDefault();
+          closeSettings();
+        }
+        return;
+      }
       if (compactLayout && e.key === 'Escape') closeDrawer();
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'b' || e.key === 'B')) {
         e.preventDefault();
@@ -257,12 +285,12 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
       }
       if ((e.ctrlKey || e.metaKey) && e.key === ',') {
         e.preventDefault();
-        setIsSettingsOpen(prev => !prev);
+        openSettings();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [compactLayout, closeDrawer, toggleSidebar, toggleRightPanel, openRightTab]);
+  }, [compactLayout, closeDrawer, toggleSidebar, toggleRightPanel, openRightTab, isSettingsOpen, openSettings, closeSettings]);
 
 
 
@@ -279,7 +307,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
   onNewChat={newChat}
   onOpenFolder={handleOpenFolder}
   onToggleTab={(t) => { if (rightPanelTab === t) setRightPanelTab(null); else openRightTab(t); }}
-  onOpenFilters={() => setIsSettingsOpen(true)}
+  onOpenFilters={openSettings}
   onDiagnose={() => sendAction('diagnose')}
   lang={language}
 />
@@ -302,30 +330,8 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
         </div>
       )}
 
-      {isSettingsOpen ? (
-        <SettingsView
-          defaultProvider={defaultProvider}
-          onDefaultProviderChange={handleDefaultProviderChange}
-          geminiThinking={geminiThinking}
-          onGeminiThinkingChange={setGeminiThinking}
-          chatgptThink={chatgptThink}
-          onChatgptThinkChange={setChatgptThink}
-          currentLang={language}
-          onLanguageChange={handleLanguageChange}
-          currentTheme={theme}
-          onThemeChange={setTheme}
-          isDeepThink={isDeepThink}
-          onDeepThinkChange={setDeepThink}
-          autoApplyPatch={autoApplyPatch}
-          onToggleAutoPatch={() => setAutoApplyPatch(!autoApplyPatch)}
-          requireCommandApproval={requireCommandApproval}
-          onToggleCommandApproval={() => setRequireCommandApproval(!requireCommandApproval)}
-          onClose={() => setIsSettingsOpen(false)}
-           onRunDiagnostic={() => sendAction('diagnose')}
-           diagnosticResult={diagnosticResult}
-         />
-      ) : (
-        <div style={{ display: 'flex', flex: 1, overflow: 'hidden', minHeight: 0, position: 'relative' }}>
+      <div style={{ display: 'flex', flex: 1, overflow: 'hidden', minHeight: 0, position: 'relative' }}>
+        <div inert={isSettingsOpen || undefined} style={{ display: 'flex', flex: 1, minWidth: 0, overflow: 'hidden', position: 'relative' }}>
           {drawerOpen && <button className="drawer-backdrop" aria-label={t.closeDrawer} onClick={closeDrawer} />}
           {isSidebarOpen && (
             <LeftSidebar
@@ -342,14 +348,14 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
               onBrowseInApp={isAndroid ? undefined : handleBrowseInApp}
               onOpenWorkspace={(p) => openWorkspace(p)}
               onStartScratch={() => sendAction('start_scratch')}
-              onOpenFilters={() => setIsSettingsOpen(true)}
+              onOpenFilters={openSettings}
               onLoadSession={(id) => {
                 loadSession(id);
                 if (compactLayout) closeDrawer();
               }}
               onLoadOlderChats={loadOlderChats}
               onDeleteSession={(id) => sendAction('delete_session', { sessionId: id })}
-              onDiagnose={() => setIsSettingsOpen(true)}
+              onDiagnose={openSettings}
               onToggleSidebar={toggleSidebar}
               lang={language}
             />
@@ -421,11 +427,13 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
                 onCycleThinking={cycleGeminiThinking}
                 chatgptThink={chatgptThink}
                 onToggleChatgptThink={() => setChatgptThink(!chatgptThink)}
+                zaiThinking={zaiThinking}
+                onCycleZaiThinking={cycleZaiThinking}
                 providers={providersStatus}
                 onShowProvider={(p) => sendAction('show_provider_browser', { provider: p })}
                 onHideProvider={(p) => sendAction('hide_provider_browser', { provider: p })}
                 onDisconnectProvider={async (p) => {
-                  const modelName = p === 'gemini' ? 'Gemini' : p === 'chatgpt' ? 'ChatGPT' : 'DeepSeek';
+                  const modelName = p === 'gemini' ? 'Gemini' : p === 'chatgpt' ? 'ChatGPT' : p === 'zai' ? 'Z.ai' : 'DeepSeek';
                   const ok = await confirmDialog({
                     title: t.disconnectModelTitle(modelName),
                     message: t.disconnectModelMsg(modelName),
@@ -433,7 +441,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
                     cancelLabel: t.cancel,
                     danger: true
                   });
-                  if (ok) sendAction(p === 'gemini' ? 'logout_gemini' : p === 'chatgpt' ? 'logout_chatgpt' : 'logout');
+                  if (ok) sendAction(p === 'gemini' ? 'logout_gemini' : p === 'chatgpt' ? 'logout_chatgpt' : p === 'zai' ? 'logout_zai' : 'logout');
                 }}
                 providerLocked={isRunning}
                 lang={language}
@@ -483,6 +491,8 @@ isRunning={isRunning}
                         onCycleThinking={cycleGeminiThinking}
                         chatgptThink={chatgptThink}
                         onToggleChatgptThink={() => setChatgptThink(!chatgptThink)}
+                        zaiThinking={zaiThinking}
+                        onCycleZaiThinking={cycleZaiThinking}
                         onToggleDeepThink={() => setDeepThink(!isDeepThink)}
                         onSend={(text, attachments) => sendPrompt(text, autoApplyPatch, [], ignoredPatterns, attachments, null, !requireCommandApproval)}
                         onStop={() => sendAction('stop_task', { runId })}
@@ -554,7 +564,36 @@ isRunning={isRunning}
             onTerminalRestart={sendTerminalRestart}
           />
         </div>
-      )}
+
+        {isSettingsOpen && (
+          <div className="settings-overlay" role="dialog" aria-label={t.filterSettings} ref={settingsOverlay}>
+            <SettingsView
+              compact={compactLayout}
+              defaultProvider={defaultProvider}
+              onDefaultProviderChange={handleDefaultProviderChange}
+              geminiThinking={geminiThinking}
+              onGeminiThinkingChange={setGeminiThinking}
+              chatgptThink={chatgptThink}
+              onChatgptThinkChange={setChatgptThink}
+              zaiThinking={zaiThinking}
+              onZaiThinkingChange={setZaiThinking}
+              currentLang={language}
+              onLanguageChange={handleLanguageChange}
+              currentTheme={theme}
+              onThemeChange={setTheme}
+              isDeepThink={isDeepThink}
+              onDeepThinkChange={setDeepThink}
+              autoApplyPatch={autoApplyPatch}
+              onToggleAutoPatch={() => setAutoApplyPatch(!autoApplyPatch)}
+              requireCommandApproval={requireCommandApproval}
+              onToggleCommandApproval={() => setRequireCommandApproval(!requireCommandApproval)}
+              onClose={closeSettings}
+              onRunDiagnostic={() => sendAction('diagnose')}
+              diagnosticResult={diagnosticResult}
+            />
+          </div>
+        )}
+      </div>
 
       <FilterModal
         isOpen={isFilterModalOpen}

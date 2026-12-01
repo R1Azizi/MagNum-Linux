@@ -4,7 +4,8 @@ const crypto = require('node:crypto');
 const routes = {
   deepseek: ['chat.deepseek.com', /^\/(?:a\/)?chat\/(?:s\/)?[^/]+$/],
   gemini: ['aistudio.google.com', /^\/(?:u\/\d+\/)?prompts\/(?!new_chat$)[^/]+$/],
-  chatgpt: ['chatgpt.com', /^\/(?:g\/[^/]+\/)?c\/[^/]+$/]
+  chatgpt: ['chatgpt.com', /^\/(?:g\/[^/]+\/)?c\/[^/]+$/],
+  zai: ['chat.z.ai', /^\/c\/[^/]+$/]
 };
 
 function remoteProvider(value) {
@@ -38,6 +39,7 @@ function isNewPage(provider, value) {
 
 // Use first-party session data or account controls. Persist only the digest.
 async function accountIdentity(page) {
+  if (!page || page.isClosed() || !remoteProvider(page.url())) return null;
   const identity = await page.evaluate(async () => {
     if (location.hostname === 'chatgpt.com') {
       try {
@@ -53,6 +55,19 @@ async function accountIdentity(page) {
         if (typeof user?.id === 'string') return user.id;
       } catch {}
     }
+    if (location.origin === 'https://chat.z.ai') {
+      try {
+        const token = localStorage.getItem('token');
+        const response = await fetch('/api/v1/auths/', {
+          headers: token ? { Authorization: 'Bearer ' + token } : {},
+          redirect: 'error',
+          signal: AbortSignal.timeout(2500)
+        });
+        const user = response.ok && await response.json();
+        if (typeof user?.id === 'string' && user.id) return user.id;
+      } catch {}
+      return null;
+    }
     const controls = document.querySelectorAll('[aria-label*="Google Account"], [data-testid="accounts-profile-button"], [data-testid="profile-button"], [aria-label*="account" i][title]');
     for (const control of controls) {
       const match = [control.getAttribute('aria-label'), control.title, control.textContent]
@@ -62,6 +77,10 @@ async function accountIdentity(page) {
     return null;
   }).catch(() => null);
   return typeof identity === 'string' ? crypto.createHash('sha256').update(identity).digest('hex') : null;
+}
+
+function isZaiSignIn(value) {
+  return remoteProvider(value) === 'zai' && /^\/auth(?:\/|$)/.test(new URL(value).pathname);
 }
 
 function diagnosisStatus(diag) {
@@ -77,7 +96,7 @@ async function checkConversation(page, provider, target, diagnose) {
   try {
     const response = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 20000 });
     const status = response?.status();
-    if (status === 401 || /^(https:\/\/(accounts\.google\.com|auth\.openai\.com)\/)|\/sign_in\b|\/auth\/login\b/.test(page.url())) return 'sign_in';
+    if (status === 401 || (provider === 'zai' && isZaiSignIn(page.url())) || /^(https:\/\/(accounts\.google\.com|auth\.openai\.com)\/)|\/sign_in\b|\/auth\/login\b/.test(page.url())) return 'sign_in';
     if (sameConversation(provider, target, page.url())) {
       if (status === 404 || status === 410) return 'missing';
       if (status === 403) {
@@ -90,11 +109,12 @@ async function checkConversation(page, provider, target, diagnose) {
     // SPA error banners and conversation turns arrive after the document shell.
     const result = await page.waitForFunction(({ host, route, expected, turns, composer }) => {
       const notice = Array.from(document.querySelectorAll('[role="alert"], [role="dialog"], [class*="error-page"], [class*="not-found"], mat-snack-bar-container, h1'))
-        .filter(el => !el.closest('article, [data-message-author-role], ms-chat-turn, .ds-message'))
+        .filter(el => !el.closest('article, [data-message-author-role], ms-chat-turn, .ds-message, .chat-assistant, .user-message'))
         .map(el => el.innerText).join(' ');
       if (/conversation not found|chat not found|session does not exist|conversation (?:was|has been) deleted|prompt not found/i.test(notice)) return 'missing';
       if (/access denied|do not have access|don.t have (?:access|permission)|permission denied|request access/i.test(notice)) return 'denied';
       if (/accounts\.google\.com|auth\.openai\.com|\/sign_in|\/auth\/login/.test(location.href)) return 'sign_in';
+      if (host === 'chat.z.ai' && location.hostname === host && /^\/auth(?:\/|$)/.test(location.pathname)) return 'sign_in';
       const pathname = location.pathname.replace(/\/$/, '');
       return location.hostname === host && new RegExp(route).test(pathname)
         && pathname.split('/').pop() === expected && document.querySelector(turns)
@@ -104,10 +124,12 @@ async function checkConversation(page, provider, target, diagnose) {
       turns: {
         deepseek: '.ds-message, .ds-user-message, .ds-markdown, [class*="chat-message"], [data-message-author-role]',
         gemini: 'ms-chat-turn, ms-prompt-chunk, ms-user-message, ms-model-message',
-        chatgpt: '[data-message-author-role]'
+        chatgpt: '[data-message-author-role]',
+        zai: '#messages-container .chat-assistant, #messages-container .user-message'
       }[provider],
       composer: 'textarea, [contenteditable="true"]'
     }, { timeout: 12000 }).then(handle => handle.jsonValue()).catch(() => null);
+    if (provider === 'zai' && isZaiSignIn(page.url())) return 'sign_in';
     if (result && result !== 'ready') return result;
     const auth = diagnosisStatus(await diagnose(page));
     return auth === 'ready' && (!result || !sameConversation(provider, target, page.url())) ? 'temporary' : auth;

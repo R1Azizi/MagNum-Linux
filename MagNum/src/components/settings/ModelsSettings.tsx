@@ -1,7 +1,9 @@
+import { isAndroid } from '../../utils/platform';
 import React, { useEffect, useRef, useState } from 'react';
 import { Brain, Sparkles, Zap } from 'lucide-react';
 import { Language } from '../../i18n/translations';
 import { ProviderLogo, ProviderId } from '../shared/ProviderLogo';
+import type { ZaiThinkingLevel } from '../../types';
 import './ModelsSettings.css';
 
 type ThinkLevel = 'low' | 'medium' | 'high';
@@ -16,6 +18,8 @@ interface ModelsSettingsProps {
   onGeminiThinkingChange: (level: ThinkLevel) => void;
   chatgptThink: boolean;
   onChatgptThinkChange: (enabled: boolean) => void;
+  zaiThinking: ZaiThinkingLevel;
+  onZaiThinkingChange: (level: ZaiThinkingLevel) => void;
 }
 
 const L = {
@@ -29,8 +33,10 @@ const L = {
     providers: {
       deepseek: { name: 'DeepSeek', tag: 'Fast autonomous engineering & instant tool calling' },
       gemini: { name: 'Gemini', tag: 'Google AI Studio — long-context multimodal reasoning' },
-      chatgpt: { name: 'ChatGPT', tag: 'OpenAI — autonomous engineering via your own account' }
+      chatgpt: { name: 'ChatGPT', tag: 'OpenAI — autonomous engineering via your own account' },
+      zai: { name: 'Z.ai (GLM-5.3-Flash)', tag: 'Zhipu AI — fast GLM-5.3-Flash coding & multi-level reasoning effort' },
     },
+
     deepThink: 'DeepThink',
     deepThinkDesc: 'Deep reasoning chain for complex engineering tasks',
     thinkLevel: 'Thinking Level',
@@ -38,6 +44,9 @@ const L = {
     think: 'Think',
     thinkDesc: 'Extended reasoning for reliable engineering answers',
     levels: { low: 'Low', medium: 'Medium', high: 'High' } as Record<ThinkLevel, string>,
+    zaiEffort: 'Reasoning Effort',
+    zaiEffortDesc: 'Default thinking effort for new Z.ai (GLM-5.3-Flash) chats',
+    zaiLevels: { low: 'Low', high: 'High', max: 'Max' } as Record<ZaiThinkingLevel, string>,
     on: 'On',
     off: 'Off'
   },
@@ -51,8 +60,10 @@ const L = {
     providers: {
       deepseek: { name: 'دیپ‌سیک (\u200FDeepSeek\u200F)', tag: 'مهندسی خودکار سریع و اجرای فوری ابزارها' },
       gemini: { name: 'جمنای (\u200FGemini\u200F)', tag: 'استدلال چندرسانه‌ای با زمینهٔ طولانی از \u200FGoogle\u200F' },
-      chatgpt: { name: '\u200FChatGPT\u200F', tag: 'مهندسی خودکار \u200FOpenAI\u200F با حساب کاربری خودتان' }
+      chatgpt: { name: '\u200FChatGPT\u200F', tag: 'مهندسی خودکار \u200FOpenAI\u200F با حساب کاربری خودتان' },
+      zai: { name: '\u200FZ.ai (GLM-5.3-Flash)\u200F', tag: 'مدل سریع \u200FGLM-5.3-Flash\u200F با سطوح تفکر \u200FLow / High / Max\u200F' },
     },
+
     deepThink: '\u200FDeepThink\u200F',
     deepThinkDesc: 'زنجیره استدلال عمیق برای تسک‌های پیچیده مهندسی',
     thinkLevel: 'سطح استدلال (\u200FThinking\u200F)',
@@ -60,6 +71,9 @@ const L = {
     think: '\u200FThink\u200F',
     thinkDesc: 'استدلال گسترده برای پاسخ‌های مهندسی قابل‌اعتماد',
     levels: { low: 'کم', medium: 'متوسط', high: 'زیاد' } as Record<ThinkLevel, string>,
+    zaiEffort: 'سطح تفکر (\u200FEffort\u200F)',
+    zaiEffortDesc: 'عمق پیش‌فرض تفکر برای گفتگوهای جدید \u200FZ.ai (GLM-5.3-Flash)\u200F',
+    zaiLevels: { low: 'کم', high: 'زیاد', max: 'حداکثر' } as Record<ZaiThinkingLevel, string>,
     on: 'روشن',
     off: 'خاموش'
   }
@@ -68,7 +82,8 @@ const L = {
 const PROVIDERS: { id: ProviderId; color: string; rgb: string }[] = [
   { id: 'deepseek', color: '#4d6bfe', rgb: '77,107,254' },
   { id: 'gemini', color: '#4285f4', rgb: '66,133,244' },
-  { id: 'chatgpt', color: '#10a37f', rgb: '16,163,127' }
+  { id: 'chatgpt', color: '#10a37f', rgb: '16,163,127' },
+  { id: 'zai', color: '#8b5cf6', rgb: '139,92,246' },
 ];
 
 const CheckMark: React.FC = () => (
@@ -101,13 +116,26 @@ const ThinkToggle: React.FC<{ on: boolean; onChange: (v: boolean) => void; label
   );
 };
 
-const ThinkSegmented: React.FC<{ value: ThinkLevel; onChange: (v: ThinkLevel) => void; labels: Record<ThinkLevel, string> }> = ({ value, onChange, labels }) => {
-  const levels: ThinkLevel[] = ['low', 'medium', 'high'];
-  const idx = levels.indexOf(value);
+function ThinkSegmented<T extends string>({
+  value,
+  options,
+  onChange,
+  labels
+}: {
+  value: T;
+  options: readonly T[];
+  onChange: (v: T) => void;
+  labels: Record<T, string>;
+}) {
+  const idx = Math.max(0, options.indexOf(value));
   return (
-    <div className="mn-seg" style={{ '--seg-i': idx } as React.CSSProperties} onClick={(e) => e.stopPropagation()}>
+    <div
+      className="mn-seg"
+      style={{ '--seg-i': idx, '--seg-n': options.length } as React.CSSProperties}
+      onClick={(e) => e.stopPropagation()}
+    >
       <span className="mn-seg-thumb" />
-      {levels.map(lv => (
+      {options.map(lv => (
         <button
           key={lv}
           type="button"
@@ -120,7 +148,7 @@ const ThinkSegmented: React.FC<{ value: ThinkLevel; onChange: (v: ThinkLevel) =>
       ))}
     </div>
   );
-};
+}
 
 const ProviderCard: React.FC<{
   id: ProviderId;
@@ -227,7 +255,9 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
   geminiThinking,
   onGeminiThinkingChange,
   chatgptThink,
-  onChatgptThinkChange
+  onChatgptThinkChange,
+  zaiThinking,
+  onZaiThinkingChange
 }) => {
   const t = L[lang] || L.en;
   const current = PROVIDERS.find(p => p.id === defaultProvider) || PROVIDERS[0];
@@ -251,16 +281,16 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
       </div>
 
       <div className="mn-cards" role="radiogroup" aria-label={t.title}>
-        {PROVIDERS.map((p, i) => {
+        {PROVIDERS.filter(p => !isAndroid || p.id === 'deepseek').map((p, i) => {
           const meta = t.providers[p.id];
           const selected = defaultProvider === p.id;
           let thinkLabel = '';
           let thinkDesc = '';
           let thinkActive = false;
-          let thinkIcon: React.ReactNode = <Brain size={15} />;
-          let thinkControl: React.ReactNode = null;
+           let thinkIcon: React.ReactNode = <Brain size={15} />;
+           let thinkControl: React.ReactNode = null;
 
-          if (p.id === 'deepseek') {
+           if (p.id === 'deepseek') {
             thinkLabel = t.deepThink;
             thinkDesc = t.deepThinkDesc;
             thinkActive = deepThink;
@@ -271,7 +301,13 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
             thinkDesc = t.thinkLevelDesc;
             thinkActive = true;
             thinkIcon = <Zap size={15} />;
-            thinkControl = <ThinkSegmented value={geminiThinking} onChange={onGeminiThinkingChange} labels={t.levels} />;
+            thinkControl = <ThinkSegmented value={geminiThinking} options={['low', 'medium', 'high'] as const} onChange={onGeminiThinkingChange} labels={t.levels} />;
+          } else if (p.id === 'zai') {
+            thinkLabel = t.zaiEffort;
+            thinkDesc = t.zaiEffortDesc;
+            thinkActive = true;
+            thinkIcon = <Zap size={15} />;
+            thinkControl = <ThinkSegmented value={zaiThinking} options={['low', 'high', 'max'] as const} onChange={onZaiThinkingChange} labels={t.zaiLevels} />;
           } else {
             thinkLabel = t.think;
             thinkDesc = t.thinkDesc;
@@ -297,8 +333,8 @@ export const ModelsSettings: React.FC<ModelsSettingsProps> = ({
               thinkDesc={thinkDesc}
               thinkActive={thinkActive}
               thinkIcon={thinkIcon}
-              thinkControl={thinkControl}
-            />
+               thinkControl={thinkControl}
+             />
           );
         })}
       </div>

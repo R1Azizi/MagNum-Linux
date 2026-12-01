@@ -14,6 +14,7 @@ const ProjectTools = require('./tools');
 const DeepSeekDriver = require('./browser-driver');
 const GeminiDriver = require('./gemini-driver');
 const ChatGptDriver = require('./chatgpt-driver');
+const ZaiDriver = require('./zai-driver');
 const CHATGPT_URL = ChatGptDriver.CHATGPT_URL || 'https://chatgpt.com/';
 const CHATGPT_LOGIN_URL = ChatGptDriver.CHATGPT_LOGIN_URL || 'https://chatgpt.com/auth/login';
 const AI_STUDIO_NEW_CHAT = GeminiDriver.AI_STUDIO_NEW_CHAT || 'https://aistudio.google.com/prompts/new_chat?model=gemini-3.8-flash';
@@ -29,6 +30,7 @@ const DATA_DIR = process.env.MAGNUM_DATA_DIR ||
 const PROFILE_DIR = path.join(DATA_DIR, 'magnum-profile');
 const GEMINI_PROFILE_DIR = path.join(DATA_DIR, 'gemini-profile');
 const CHATGPT_PROFILE_DIR = path.join(DATA_DIR, 'chatgpt-profile');
+const ZAI_PROFILE_DIR = path.join(DATA_DIR, 'zai-profile');
 const ATTACH_DIR = path.join(DATA_DIR, 'attachments');
 const PORT = parseInt(process.env.MAGNUM_BACKEND_PORT || '5454', 10);
 const PORT_FILE = path.join(DATA_DIR, '.backend-port');
@@ -50,7 +52,8 @@ const TOKEN_FILE = path.join(DATA_DIR, '.ws-token');
 
 const DEFAULT_IGNORED = ['node_modules', '.git', 'dist', 'build', '.next', 'magnum-profile', 'target', '.kilo', '.clinerules'];
 let activeIgnoredList = [...DEFAULT_IGNORED];
-const PROMPT_CHAR_LIMITS = { deepseek: 65000, gemini: 250000, chatgpt: 65000 };
+const MAX_PROMPT_ATTACHMENTS = 10;
+const PROMPT_CHAR_LIMITS = { deepseek: 65000, gemini: 250000, chatgpt: 65000, zai: 150000 };
 
 
 async function writeWsTokenFile() {
@@ -207,6 +210,13 @@ let geminiStatus = 'disconnected';
 let geminiThinkingLevel = 'medium'; 
 let geminiRateCooldownUntil = 0;  
 let geminiRateStrike = 0;         
+let zaiContext = null;
+let activeZaiPage = null;
+let zaiStatus = 'disconnected';
+let zaiLoginCheckTimer = null;
+let zaiThinkingLevel = 'high';
+let zaiRateCooldownUntil = 0;
+let zaiRateStrike = 0;
 let chatgptContext = null;
 let activeChatGptPage = null;
 let chatgptStatus = 'disconnected';
@@ -282,6 +292,8 @@ function runTerminalCommand(cmd) {
 const treeSnapshots = new Map();
 const SERVER_STRINGS = {
   en: {
+    zaiLogin: 'Sign in to Z.ai in your browser, then return to MagNum.',
+    zaiNoInput: 'The Z.ai composer is not available yet.',
     needWorkspace: 'Please open a project folder (Workspace) first.',
     syncing: 'Checking and syncing conversation...',
     chatLoaded: 'Chat loaded successfully.',
@@ -320,6 +332,7 @@ const SERVER_STRINGS = {
     scratchErr: (m) => `Failed to create scratch workspace: ${m}`,
     preparingTask: 'Preparing task...',
     taskStopped: 'Task stopped by user.',
+    zaiStopUnconfirmed: 'MagNum stopped locally but could not confirm that Z.ai stopped generating. Check the Z.ai browser.',
     patchApproved: 'Patch approved by user.',
     patchRejected: 'Patch rejected by user.',
     commandApproved: 'Command approved by user.',
@@ -328,6 +341,8 @@ const SERVER_STRINGS = {
     handlerErr: (m) => `Unexpected error: ${m}`,
   },
   fa: {
+    zaiLogin: 'در مرورگر وارد حساب Z.ai شوید، سپس به MagNum برگردید.',
+    zaiNoInput: 'کادر پیام Z.ai هنوز آماده نیست.',
     needWorkspace: 'لطفاً ابتدا یک پوشه پروژه (\u200FWorkspace\u200F) انتخاب کنید.',
     syncing: 'در حال بررسی و همگام‌سازی گفتگو...',
     chatLoaded: 'گفتگو با موفقیت بارگذاری شد.',
@@ -366,6 +381,7 @@ const SERVER_STRINGS = {
     scratchErr: (m) => `خطا در ایجاد محیط پروژه: \u200F${m}\u200F`,
     preparingTask: 'در حال آماده‌سازی عملیات...',
     taskStopped: 'عملیات توسط کاربر متوقف شد.',
+    zaiStopUnconfirmed: 'عملیات در مگنوم متوقف شد، اما توقف پاسخ در Z.ai تأیید نشد. مرورگر Z.ai را بررسی کنید.',
     patchApproved: 'تغییرات توسط کاربر تأیید شد.',
     patchRejected: 'تغییرات توسط کاربر رد شد.',
     commandApproved: 'دستور توسط کاربر تأیید شد.',
@@ -381,12 +397,16 @@ function tS(key, ...args) {
 }
 
 
-const profileDirs = { deepseek: PROFILE_DIR, gemini: GEMINI_PROFILE_DIR, chatgpt: CHATGPT_PROFILE_DIR };
+const profileDirs = { deepseek: PROFILE_DIR, gemini: GEMINI_PROFILE_DIR, chatgpt: CHATGPT_PROFILE_DIR, zai: ZAI_PROFILE_DIR };
+const providerNames = { deepseek: 'DeepSeek', gemini: 'Gemini', chatgpt: 'ChatGPT', zai: 'Z.ai' };
+function normalizeProvider(provider) {
+  return Object.hasOwn(profileDirs, provider) ? provider : 'deepseek';
+}
 function profileKey(provider) {
   return JSON.stringify([provider, path.basename(profileDirs[provider])]);
 }
 
-const diagnoses = { deepseek: diagnoseSession, gemini: diagnoseGeminiSession, chatgpt: diagnoseChatGptSession };
+const diagnoses = { deepseek: diagnoseSession, gemini: diagnoseGeminiSession, chatgpt: diagnoseChatGptSession, zai: diagnoseZaiSession };
 function invalidateUploadedFiles(provider) {
   for (const entry of staging[provider].entries.values()) entry.uploaded = false;
 }
@@ -402,6 +422,10 @@ async function savedAccess(session) {
   const page = providerPage(provider);
   if (!page || page.isClosed()) return 'disconnected';
   if (session.accountKey && session.accountKey !== profileKey(provider)) return 'denied';
+  if (provider === 'zai' && session.accountIdentity) {
+    const identity = await accountIdentity(page);
+    if (identity && identity !== session.accountIdentity) return 'denied';
+  }
   const driver = makeDriver(provider);
   let status;
   if (conversationPath(provider, deepseekUrl)) {
@@ -410,10 +434,10 @@ async function savedAccess(session) {
   } else {
     status = diagnosisStatus(await diagnoses[provider](page));
   }
-  if (session.accountIdentity && (status === 'ready' || status === 'missing')) {
+  if ((session.accountIdentity || provider === 'zai') && (status === 'ready' || status === 'missing')) {
     const identity = await accountIdentity(page);
-    if (identity && session.accountIdentity !== identity) return 'denied';
-    if (status === 'ready' && !identity) return 'temporary';
+    if (identity && session.accountIdentity && session.accountIdentity !== identity) return 'denied';
+    if (!identity && (status === 'ready' || provider === 'zai')) return 'temporary';
   }
   return status;
 }
@@ -1209,25 +1233,27 @@ function setProviderPage(provider, context, page) {
   if (provider === 'deepseek') { browserContext = context; activePage = page; }
   if (provider === 'gemini') { geminiContext = context; activeGeminiPage = page; }
   if (provider === 'chatgpt') { chatgptContext = context; activeChatGptPage = page; }
+  if (provider === 'zai') { zaiContext = context; activeZaiPage = page; }
 }
 
 function providerContext(provider) {
-  return provider === 'deepseek' ? browserContext : provider === 'gemini' ? geminiContext : chatgptContext;
+  return provider === 'deepseek' ? browserContext : provider === 'gemini' ? geminiContext : provider === 'zai' ? zaiContext : chatgptContext;
 }
 
 function markDisconnected(provider) {
   if (provider === 'deepseek') deepseekStatus = 'disconnected';
   if (provider === 'gemini') geminiStatus = 'disconnected';
   if (provider === 'chatgpt') chatgptStatus = 'disconnected';
+  if (provider === 'zai') zaiStatus = 'disconnected';
   if (activeProvider === provider) activeProvider = null;
   broadcastProviders();
 }
 
 async function acquireProviderPage(provider, target) {
-  const home = { deepseek: 'https://chat.deepseek.com/', gemini: AI_STUDIO_NEW_CHAT, chatgpt: CHATGPT_URL }[provider];
+  const home = { deepseek: 'https://chat.deepseek.com/', gemini: AI_STUDIO_NEW_CHAT, chatgpt: CHATGPT_URL, zai: ZaiDriver.ZAI_URL }[provider];
   let context = providerContext(provider);
   if (!context) {
-    context = await launchStealthContext(profileDirs[provider], { headless: false });
+    context = await launchStealthContext(profileDirs[provider], { headless: false, ...(provider === 'zai' ? { installOverrides: false } : {}) });
     setProviderPage(provider, context, null);
     context.on('close', () => {
       if (providerContext(provider) !== context) return;
@@ -1523,7 +1549,7 @@ async function switchToBackground(verified) {
 }
 
 function broadcastProviders() {
-  broadcast({ event: 'providers_status', deepseek: deepseekStatus, gemini: geminiStatus, chatgpt: chatgptStatus, active: activeProvider });
+  broadcast({ event: 'providers_status', deepseek: deepseekStatus, gemini: geminiStatus, chatgpt: chatgptStatus, zai: zaiStatus, active: activeProvider });
 }
 async function parkAndCloseDeepSeek() {
   clearStagingState('deepseek');
@@ -1583,6 +1609,7 @@ function markConnected(provider) {
   if (provider === 'deepseek') deepseekStatus = 'connected';
   if (provider === 'gemini') geminiStatus = 'connected';
   if (provider === 'chatgpt') chatgptStatus = 'connected';
+  if (provider === 'zai') zaiStatus = 'connected';
   activeProvider = provider;
   broadcastProviders();
 }
@@ -1591,12 +1618,32 @@ async function prepareProviderPage(provider, target) {
   if (provider !== 'deepseek' && browserContext) await parkAndCloseDeepSeek();
   if (provider !== 'gemini' && geminiContext) await parkAndCloseGemini();
   if (provider !== 'chatgpt' && chatgptContext) await parkAndCloseChatGpt();
+  if (provider !== 'zai' && zaiContext) await parkAndCloseZai();
   return acquireProviderPage(provider, target);
 }
 
 async function ensureProviderConnected(provider) {
   await prepareProviderPage(provider);
   if (providerConnected(provider)) return { ok: true };
+
+  if (provider === 'zai') {
+    const page = activeZaiPage;
+    const deadline = Date.now() + 5000;
+    let diag = await diagnoseZaiSession(page);
+    while (page === activeZaiPage && ['loading', 'no_input'].includes(diag.status) && Date.now() < deadline) {
+      await delay(350);
+      diag = await diagnoseZaiSession(page);
+    }
+    if (diag.ok && page === activeZaiPage) {
+      markConnected('zai');
+      await flushStaging('zai').catch(() => {});
+      return diag;
+    }
+    if (page === activeZaiPage && !page?.isClosed()) {
+      await showZaiSignIn(page, diag);
+    }
+    return diag;
+  }
 
   if (provider === 'chatgpt') {
     const diag = await diagnoseChatGptSession(activeChatGptPage);
@@ -1726,12 +1773,68 @@ function startChatGptLoginWatchdog() {
   }, 3000);
 }
 
+async function parkAndCloseZai() {
+  clearStagingState('zai');
+  clearInterval(zaiLoginCheckTimer);
+  zaiLoginCheckTimer = null;
+  const context = zaiContext;
+  setProviderPage('zai', null, null);
+  if (context) await releaseProviderContext(context).catch(() => {});
+  markDisconnected('zai');
+  broadcast({ event: 'zai_logged_out' });
+}
+
+async function diagnoseZaiSession(page) {
+  const { status, url } = await new ZaiDriver(page).getAuthState();
+  const messages = {
+    sign_in: tS('zaiLogin'), login_page: tS('zaiLogin'), captcha: tS('cfChallenge'),
+    ready: tS('readyEngine', 'Z.ai'), closed: tS('closed'), loading: tS('loading'),
+    no_input: tS('zaiNoInput')
+  };
+  const verified = status === 'ready' && await accountIdentity(page);
+  const state = status === 'ready' && !verified ? 'login_page' : status;
+  return { ok: Boolean(verified), status: state, url, message: messages[state] || tS('loading') };
+}
+
+async function showZaiSignIn(page, diag) {
+  if (!page || page.isClosed() || page !== activeZaiPage) return;
+  if (diag.status === 'login_page' && remoteProvider(page.url()) === 'zai' &&
+      !/^\/auth(?:\/|$)/.test(new URL(page.url()).pathname)) {
+    await page.goto(ZaiDriver.ZAI_LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+  }
+  if (page !== activeZaiPage || page.isClosed()) return;
+  zaiStatus = 'connecting';
+  activeProvider = 'zai';
+  broadcastProviders();
+  toggleBrowserVisibility(5, path.basename(ZAI_PROFILE_DIR));
+  await page.bringToFront().catch(() => {});
+  broadcast({ event: 'login_browser_opened', provider: 'zai', message: diag.message });
+  clearInterval(zaiLoginCheckTimer);
+  let checking = false;
+  const timer = setInterval(async () => {
+    if (page !== activeZaiPage || page.isClosed()) { clearInterval(timer); return; }
+    if (checking || activeRun || runtimeWork.size) return;
+    checking = true;
+    try {
+      const result = await diagnoseZaiSession(page);
+      if (!result.ok || page !== activeZaiPage || zaiLoginCheckTimer !== timer || activeRun || runtimeWork.size) return;
+      clearInterval(timer);
+      zaiLoginCheckTimer = null;
+      markConnected('zai');
+      broadcast({ event: 'zai_logged_in', message: result.message });
+      broadcast({ event: 'agent_status', text: result.message });
+    } finally { checking = false; }
+  }, 3000);
+  zaiLoginCheckTimer = timer;
+}
+
 // ═══════════ ATTACHMENT PRE-STAGING (pre-upload on file drop) ═══════════
 const STAGE_DIR = path.join(ATTACH_DIR, '_staged');
 const staging = {
   deepseek: { entries: new Map(), queue: Promise.resolve() },
   gemini:   { entries: new Map(), queue: Promise.resolve() },
-  chatgpt:  { entries: new Map(), queue: Promise.resolve() }
+  chatgpt:  { entries: new Map(), queue: Promise.resolve() },
+  zai:      { entries: new Map(), queue: Promise.resolve() }
 };
 function enqueueStaging(provider, fn) {
   const st = staging[provider];
@@ -1754,18 +1857,18 @@ async function waitStagingIdle(provider, timeoutMs = 180000) {
 }
 function providerPage(provider) {
   return provider === 'gemini' ? activeGeminiPage
-    : provider === 'chatgpt' ? activeChatGptPage : activePage;
+    : provider === 'chatgpt' ? activeChatGptPage : provider === 'zai' ? activeZaiPage : activePage;
 }
 function providerConnected(provider) {
   const page = providerPage(provider);
-  const status = provider === 'gemini' ? geminiStatus : provider === 'chatgpt' ? chatgptStatus : deepseekStatus;
+  const status = provider === 'gemini' ? geminiStatus : provider === 'chatgpt' ? chatgptStatus : provider === 'zai' ? zaiStatus : deepseekStatus;
   return Boolean(page && !page.isClosed() && status === 'connected');
 }
 function makeDriver(provider) {
   const page = providerPage(provider);
   if (!page || page.isClosed()) return null;
   return provider === 'gemini' ? new GeminiDriver(page)
-    : provider === 'chatgpt' ? new ChatGptDriver(page) : new DeepSeekDriver(page);
+    : provider === 'chatgpt' ? new ChatGptDriver(page) : provider === 'zai' ? new ZaiDriver(page) : new DeepSeekDriver(page);
 }
 async function saveStagedFile(provider, att) {
   const base64Data = String(att.base64 || '').replace(/^data:[^;]+;base64,/, '');
@@ -1785,16 +1888,28 @@ async function saveStagedFile(provider, att) {
   }
   return { hash, path: full, name: att.name || safeName, size: att.size || buf.length, type: att.type || '' };
 }
+async function canStageToProvider(provider) {
+  if (!providerConnected(provider)) return false;
+  if (provider !== 'zai') return true;
+  const page = activeZaiPage;
+  const session = currentSessionId && sessionStore.loadSession(currentSessionId);
+  if (!session) return isNewPage('zai', page.url()) && Boolean(await accountIdentity(page));
+  if (session.provider !== 'zai' || !sameConversation('zai', session.deepseekUrl, page.url()) ||
+      !session.accountIdentity || (session.accountKey && session.accountKey !== profileKey('zai'))) return false;
+  return session.accountIdentity === await accountIdentity(page);
+}
+
 async function stageOneAttachment(provider, att) {
   if (!att || !att.id || !att.base64) return;
   const st = staging[provider];
   const existing = st.entries.get(att.id);
   if (existing && (existing.status === 'ready' || existing.status === 'uploaded')) return;
+  if (provider === 'zai' && !existing && st.entries.size >= MAX_PROMPT_ATTACHMENTS) return;
   const saved = await saveStagedFile(provider, att);
   const entry = { id: att.id, ...saved, status: 'queued', uploaded: false };
   st.entries.set(att.id, entry);
-  if (!providerConnected(provider)) {
-    logTerminal(`Attachment queued for ${provider} (will upload on connect): ${entry.name}`, 'sys');
+  if (!await canStageToProvider(provider)) {
+    logTerminal(`Attachment queued for ${provider}: ${entry.name}`, 'sys');
     return;
   }
   const driver = makeDriver(provider);
@@ -1807,7 +1922,7 @@ async function stageOneAttachment(provider, att) {
 }
 async function flushStaging(provider) {
   return enqueueStaging(provider, async () => {
-    if (!providerConnected(provider)) return;
+    if (!await canStageToProvider(provider)) return;
     const pending = Array.from(staging[provider].entries.values()).filter(e => !e.uploaded);
     if (!pending.length) return;
     const driver = makeDriver(provider);
@@ -1826,6 +1941,10 @@ function clearStagingState(provider) {
   for (const e of st.entries.values()) { try { fsSync.unlinkSync(e.path); } catch {} }
   st.entries.clear();
 }
+function stagedFileLabel(provider, entry) {
+  return provider === 'zai' ? path.basename(entry.path) : entry.name;
+}
+
 async function clearProviderStaging(provider, { cleanPage = true } = {}) {
   const st = staging[provider];
   if (!st) return;
@@ -1833,7 +1952,7 @@ async function clearProviderStaging(provider, { cleanPage = true } = {}) {
   if (cleanPage && uploaded.length) {
     const driver = makeDriver(provider);
     if (driver && typeof driver.clearStagedMedia === 'function') {
-      try { await driver.clearStagedMedia(uploaded.map(e => e.name)); } catch {}
+      try { await driver.clearStagedMedia(uploaded.map(e => stagedFileLabel(provider, e))); } catch {}
     }
   }
   clearStagingState(provider);
@@ -1846,7 +1965,7 @@ async function unstageOne(provider, id) {
   if (entry.uploaded) {
     const driver = makeDriver(provider);
     if (driver && typeof driver.clearStagedMedia === 'function') {
-      try { await driver.clearStagedMedia([entry.name]); } catch {}
+      try { await driver.clearStagedMedia([stagedFileLabel(provider, entry)]); } catch {}
     }
   }
   try { await fs.unlink(entry.path); } catch {}
@@ -1904,7 +2023,7 @@ async function executePrompt(data, run) {
   const limit = PROMPT_CHAR_LIMITS[provider];
   if (typeof data.prompt !== 'string') throw new Error('A text prompt is required.');
   if (data.prompt.length > limit) {
-    const name = provider === 'gemini' ? 'Gemini' : provider === 'chatgpt' ? 'ChatGPT' : 'DeepSeek';
+    const name = providerNames[provider];
     const message = currentLang === 'fa'
       ? `طول پیام (${data.prompt.length}) از سقف مجاز ${name} (${limit} کاراکتر) بیشتر است.`
       : `Message length (${data.prompt.length}) exceeds the ${limit}-character limit for ${name}.`;
@@ -1935,7 +2054,7 @@ async function executePrompt(data, run) {
     const sess = await sessionStore.loadSession(currentSessionId);
     const sessProvider = (sess && sess.provider) || remoteProvider(sess && sess.deepseekUrl) || 'deepseek';
     if (sessProvider !== provider) {
-      const name = sessProvider === 'gemini' ? 'Gemini' : sessProvider === 'chatgpt' ? 'ChatGPT' : 'DeepSeek';
+      const name = providerNames[sessProvider] || 'DeepSeek';
       const errMsg = currentLang === 'fa'
         ? `این چت متعلق به ${name} است. نمی‌توانید با پروایدر دیگر در آن پیام بفرستید. لطفاً چت جدید بسازید.`
         : `This chat belongs to ${name}. You cannot send messages with a different provider here. Please create a new chat.`;
@@ -1958,7 +2077,7 @@ async function executePrompt(data, run) {
   }
 
   run.signal.throwIfAborted();
-  const cooldown = provider === 'gemini' ? geminiRateCooldownUntil : provider === 'chatgpt' ? chatgptRateCooldownUntil : 0;
+  const cooldown = provider === 'gemini' ? geminiRateCooldownUntil : provider === 'chatgpt' ? chatgptRateCooldownUntil : provider === 'zai' ? zaiRateCooldownUntil : 0;
   if (Date.now() < cooldown) throw new Error(provider + ' is cooling down. Try again after ' + new Date(cooldown).toLocaleTimeString());
 
   const saved = currentSessionId && sessionStore.loadSession(currentSessionId);
@@ -1989,6 +2108,11 @@ async function executePrompt(data, run) {
         }
       }
       run.signal.throwIfAborted();
+      if (provider === 'zai' && ['sign_in', 'temporary'].includes(status)) {
+        const diag = await diagnoseZaiSession(page);
+        run.signal.throwIfAborted();
+        if (['login_page', 'captcha'].includes(diag.status)) await showZaiSignIn(page, diag);
+      }
       if (provider === 'deepseek' && status === 'sign_in') await handleDeepSeekSessionExpired('send_prompt', run);
       if (status === 'ready' && isFirstMessage && !isNewPage(provider, page.url())) {
         invalidateUploadedFiles(provider);
@@ -2030,9 +2154,12 @@ async function executePrompt(data, run) {
      ? String(data.thinkingLevel).toLowerCase()
      : geminiThinkingLevel;
    const chatgptThink = typeof data.chatgptThink === 'boolean' ? data.chatgptThink : chatgptThinkEnabled;
+   const zaiThinking = ZaiDriver.ZAI_EFFORT_LEVELS.includes(data.zaiThinking) ? data.zaiThinking : zaiThinkingLevel;
 
+  let driver;
   const captureConversation = (url) => {
     if (conversationUrl || !conversationPath(provider, url)) return;
+    if (provider === 'zai' && (!isSendTarget() || url !== driver?.getOwnedConversationUrl())) return;
     conversationUrl = url;
     const session = sessionStore.loadSession(taskSessionId);
     if (session) {
@@ -2040,11 +2167,12 @@ async function executePrompt(data, run) {
       sessionStore.saveSession(session);
     }
   };
+  const isSendTarget = () => page === providerPage(provider) && !page.isClosed() && (conversationUrl
+    ? sameConversation(provider, conversationUrl, page.url())
+    : isNewPage(provider, page.url()) || (provider === 'zai' && Boolean(driver?.getOwnedConversationUrl())));
   const assertSendTarget = () => {
     run.signal.throwIfAborted();
-    if (page === providerPage(provider) && !page.isClosed() && (conversationUrl
-      ? sameConversation(provider, conversationUrl, page.url())
-      : isNewPage(provider, page.url()))) return;
+    if (isSendTarget()) return;
     const error = new Error('The provider browser changed chats. Check the saved conversation before sending again.');
     error.code = 'PROVIDER_CHAT_CHANGED';
     throw error;
@@ -2052,13 +2180,20 @@ async function executePrompt(data, run) {
   try {
     markConnected(provider);
     run.signal.throwIfAborted();
-    const driver = makeDriver(provider);
+    driver = makeDriver(provider);
     if (!driver) throw new Error('Provider browser disconnected. Reconnect before sending.');
     driver.assertSendTarget = assertSendTarget;
+    if (provider === 'zai') {
+      driver.conversationUrl = conversationUrl;
+      driver.isSendTarget = isSendTarget;
+    }
     assertSendTarget();
     if (!currentSessionId) {
       const title = data.prompt.slice(0, 45).replace(/\n/g, ' ') || 'Coding Mission';
-      const newSess = await sessionStore.createSession(title, { workspacePath: currentTools.workspaceDir, provider, accountKey: run.accountKey, accountIdentity: await accountIdentity(providerPage(provider)) });
+      const identity = await accountIdentity(page);
+      run.signal.throwIfAborted();
+      if (provider === 'zai' && !identity) throw new Error(tS('zaiLogin'));
+      const newSess = await sessionStore.createSession(title, { workspacePath: currentTools.workspaceDir, provider, accountKey: run.accountKey, accountIdentity: identity });
       currentSessionId = newSess.id;
       taskSessionId = newSess.id;
       attachRunToSession(run, taskSessionId);
@@ -2072,7 +2207,7 @@ async function executePrompt(data, run) {
       const sessDir = path.join(ATTACH_DIR, taskSessionId);
       await fs.mkdir(sessDir, { recursive: true });
       const stagedMap = staging[provider].entries;
-      for (const att of data.attachments.slice(0, 10)) {
+      for (const att of data.attachments.slice(0, MAX_PROMPT_ATTACHMENTS)) {
         const id = String(att.id || Math.random().toString(36).slice(2, 8)).replace(/[^a-z0-9_-]/gi, '');
         const ext = (path.extname(att.name || '') || '.png').toLowerCase().replace(/[^a-z0-9.]/g, '') || '.png';
         const fileName = `${id}${ext}`;
@@ -2094,7 +2229,6 @@ async function executePrompt(data, run) {
           toUpload.push(targetPath);
         }
       }
-      // ★ Now ALL three providers — Gemini finally uploads too
       run.signal.throwIfAborted();
       if (toUpload.length > 0) {
         try {
@@ -2110,7 +2244,7 @@ async function executePrompt(data, run) {
       if (leftovers.length) {
         const drv = makeDriver(provider);
         if (drv && typeof drv.clearStagedMedia === 'function') {
-          try { await drv.clearStagedMedia(leftovers.map(e => e.name)); } catch {}
+          try { await drv.clearStagedMedia(leftovers.map(e => stagedFileLabel(provider, e))); } catch {}
         }
       }
       clearStagingState(provider);
@@ -2162,7 +2296,14 @@ async function executePrompt(data, run) {
         return;
       }
        if (event === 'captcha_state') {
-        setDeepSeekVerification(payload.active, page, run);
+        if (provider === 'deepseek') setDeepSeekVerification(payload.active, page, run);
+        if (provider === 'zai') {
+          if (payload.active) {
+            toggleBrowserVisibility(5, path.basename(ZAI_PROFILE_DIR));
+            page.bringToFront().catch(() => {});
+          }
+          emit({ event: 'agent_status', text: tS(payload.active ? 'cfChallenge' : 'captchaResolved') });
+        }
         return;
       }
        if (event === 'network_retry') {
@@ -2191,6 +2332,14 @@ async function executePrompt(data, run) {
         emit({ event: 'agent_status', text: currentLang === 'fa' ? `خنک‌سازی ChatGPT: ${mins} دقیقه بدون درخواست جدید.` : `ChatGPT cooldown: no new requests for ${mins} min.` });
         return;
       }
+      if (event === 'provider_rate_limit' && payload.provider === 'zai') {
+        zaiRateStrike++;
+        const minutes = zaiRateStrike === 1 ? 5 : zaiRateStrike === 2 ? 15 : 60;
+        zaiRateCooldownUntil = Date.now() + minutes * 60000;
+        emit({ event: 'zai_rate_limit', minutes, until: zaiRateCooldownUntil });
+        return;
+      }
+      if (event === 'task_finished' && provider === 'zai' && Date.now() >= zaiRateCooldownUntil) zaiRateStrike = 0;
       if (event === 'task_finished' && provider === 'chatgpt' && Date.now() >= chatgptRateCooldownUntil) {
         chatgptRateStrike = 0;
       }
@@ -2263,6 +2412,7 @@ async function executePrompt(data, run) {
       provider,
       thinkingLevel,
       chatgptThink,
+      zaiThinking,
       deepThink: data.deepThink,
       autoApplyPatch: data.autoApplyPatch,
       autoApproveCommand: data.autoApproveCommand,
@@ -2292,6 +2442,14 @@ async function executePrompt(data, run) {
       await handleDeepSeekSessionExpired('mid-task', run);
       emit({ event: 'error', message: tS('sessionExpiredTask') });
       emit({ event: 'task_stopped', message: tS('sessionExpiredTask') });
+      return;
+    }
+
+    if (provider === 'zai' && ['ZAI_LOGIN_REQUIRED', 'CAPTCHA_REQUIRED'].includes(err.code)) {
+      const diag = await diagnoseZaiSession(page);
+      await showZaiSignIn(page, diag);
+      accessFailure(diagnosisStatus(diag), diag.message, run.promptSent ? undefined : data.requestId);
+      emit({ event: 'error', message: diag.message });
       return;
     }
 
@@ -2327,18 +2485,23 @@ async function executePrompt(data, run) {
     emit({ event: 'error', message: safeMessage });
   } finally {
     if (run.captchaActive) setDeepSeekVerification(false, page, run);
-    if (run.promptSent && !page.isClosed()) captureConversation(page.url());
+    if (run.promptSent && !page.isClosed()) {
+      captureConversation(provider === 'zai' ? driver?.getOwnedConversationUrl() : page.url());
+    }
     if (run.promptSent && !conversationUrl) accessFailure('missing', unlinkedHistoryDetail);
+    if (provider === 'zai' && driver) {
+      try { await run.stopCleanup; } finally { driver.dispose(); }
+    }
   }
 }
 
 const runtimeWork = new Set();
 const runtimeChanges = new Set([
   'choose_folder', 'update_ignored_list',
-  'switch_provider_account', 'login', 'open_browser', 'connect_gemini', 'open_gemini_browser', 'connect_chatgpt', 'open_chatgpt_browser',
-  'logout', 'logout_gemini', 'logout_chatgpt', 'confirm_login', 'new_chat', 'load_session', 'delete_session',
+  'switch_provider_account', 'login', 'open_browser', 'connect_gemini', 'open_gemini_browser', 'connect_chatgpt', 'open_chatgpt_browser', 'connect_zai', 'open_zai_browser',
+  'logout', 'logout_gemini', 'logout_chatgpt', 'logout_zai', 'confirm_login', 'new_chat', 'load_session', 'delete_session',
   'stage_attachments', 'unstage_attachment', 'sync_with_deepseek', 'open_workspace', 'set_workspace', 'start_scratch',
-  'set_deep_think', 'set_chatgpt_think', 'set_thinking_level', 'set_default_provider', 'diagnose'
+  'set_deep_think', 'set_chatgpt_think', 'set_zai_thinking', 'set_thinking_level', 'set_default_provider', 'diagnose'
 ]);
 
 wss.on('connection', (ws) => {
@@ -2381,7 +2544,7 @@ wss.on('connection', (ws) => {
         && (!activeRun || data.runId !== activeRun.id || activeRun.signal.aborted)) return;
     const connectActions = {
       login: 'deepseek', open_browser: 'deepseek', connect_chatgpt: 'chatgpt',
-      open_chatgpt_browser: 'chatgpt', connect_gemini: 'gemini', open_gemini_browser: 'gemini'
+      open_chatgpt_browser: 'chatgpt', connect_zai: 'zai', open_zai_browser: 'zai', connect_gemini: 'gemini', open_gemini_browser: 'gemini'
     };
     if (Object.hasOwn(connectActions, data.action)) {
       const provider = connectActions[data.action];
@@ -2397,31 +2560,33 @@ wss.on('connection', (ws) => {
     if (data.action === 'switch_provider_account' && Object.hasOwn(profileDirs, data.provider)) {
       const provider = data.provider;
       const page = await prepareProviderPage(provider);
-      const home = { deepseek: 'https://chat.deepseek.com/', gemini: AI_STUDIO_NEW_CHAT, chatgpt: CHATGPT_URL };
+      if (provider === 'zai') await clearProviderStaging('zai');
+      const home = { deepseek: 'https://chat.deepseek.com/', gemini: AI_STUDIO_NEW_CHAT, chatgpt: CHATGPT_URL, zai: ZaiDriver.ZAI_URL };
       toggleBrowserVisibility(5, path.basename(profileDirs[provider]));
       await page.bringToFront();
       await page.goto(home[provider], { waitUntil: 'domcontentloaded', timeout: 20000 });
+      if (provider === 'zai') await showZaiSignIn(page, await diagnoseZaiSession(page));
     }
     if (data.action === 'show_gemini_browser') {
       toggleBrowserVisibility(5, path.basename(GEMINI_PROFILE_DIR));
     }
         
         if (data.action === 'show_provider_browser') {
-          const prov = data.provider === 'gemini' ? 'gemini' : data.provider === 'chatgpt' ? 'chatgpt' : 'deepseek';
-          const page = prov === 'gemini' ? activeGeminiPage : prov === 'chatgpt' ? activeChatGptPage : activePage;
-          const dir = prov === 'gemini' ? GEMINI_PROFILE_DIR : prov === 'chatgpt' ? CHATGPT_PROFILE_DIR : PROFILE_DIR;
+          const prov = normalizeProvider(data.provider);
+          const page = providerPage(prov);
+          const dir = profileDirs[prov];
           if (page && !page.isClosed()) {
             toggleBrowserVisibility(5, path.basename(dir));
             await page.bringToFront().catch(() => {});
-            broadcast({ event: 'agent_status', text: `${prov === 'gemini' ? 'Gemini' : prov === 'chatgpt' ? 'ChatGPT' : 'DeepSeek'} browser window brought to front (same tab).` });
+            broadcast({ event: 'agent_status', text: `${providerNames[prov]} browser window brought to front (same tab).` });
           } else {
-            broadcast({ event: 'agent_status', text: prov === 'chatgpt' ? tS('chatgptNotConnected') : prov === 'gemini' ? tS('geminiNotConnected') : tS('closed') });
+            broadcast({ event: 'agent_status', text: prov === 'zai' ? tS('zaiLogin') : prov === 'chatgpt' ? tS('chatgptNotConnected') : prov === 'gemini' ? tS('geminiNotConnected') : tS('closed') });
           }
         }
         if (data.action === 'hide_provider_browser') {
-          const prov = data.provider === 'gemini' ? 'gemini' : data.provider === 'chatgpt' ? 'chatgpt' : 'deepseek';
-          const page = prov === 'gemini' ? activeGeminiPage : prov === 'chatgpt' ? activeChatGptPage : activePage;
-          const dir = prov === 'gemini' ? GEMINI_PROFILE_DIR : prov === 'chatgpt' ? CHATGPT_PROFILE_DIR : PROFILE_DIR;
+          const prov = normalizeProvider(data.provider);
+          const page = providerPage(prov);
+          const dir = profileDirs[prov];
           if (page && !page.isClosed()) toggleBrowserVisibility(0, path.basename(dir));
           broadcast({ event: 'agent_status', text: 'Browser window hidden — engine continues in background.' });
         }
@@ -2438,10 +2603,11 @@ wss.on('connection', (ws) => {
       broadcastProviders();
       broadcast({ event: 'agent_status', text: 'ChatGPT disconnected. Saved profile kept.' });
     }
+    if (data.action === 'logout_zai') await parkAndCloseZai();
     if (data.action === 'get_providers_status') { broadcastProviders(); }
 
     if (data.action === 'set_default_provider') {
-      const p = data.provider === 'chatgpt' ? 'chatgpt' : data.provider === 'gemini' ? 'gemini' : 'deepseek';
+      const p = normalizeProvider(data.provider);
       defaultProvider = p;
       broadcast({ event: 'default_provider', provider: p });
       if (!autoRestoreStarted) {
@@ -2476,10 +2642,14 @@ wss.on('connection', (ws) => {
       broadcast({ event: 'chatgpt_think_status', enabled: chatgptThinkEnabled });
     }
 
+    if (data.action === 'set_zai_thinking' && ZaiDriver.ZAI_EFFORT_LEVELS.includes(data.level)) {
+      zaiThinkingLevel = data.level;
+      broadcast({ event: 'zai_thinking_level', level: zaiThinkingLevel });
+    }
+
     if (data.action === 'diagnose') {
-      const diag = activeProvider === 'gemini' ? await diagnoseGeminiSession(activeGeminiPage)
-        : activeProvider === 'chatgpt' ? await diagnoseChatGptSession(activeChatGptPage)
-        : await diagnoseSession(activePage);
+      const provider = activeProvider || 'deepseek';
+      const diag = await diagnoses[provider](providerPage(provider));
       if ((!activeProvider || activeProvider === 'deepseek') && activePage) {
         if (isVerificationRequired(diag)) {
           setDeepSeekVerification(true, activePage);
@@ -2540,7 +2710,7 @@ wss.on('connection', (ws) => {
 
     if (data.action === 'get_run_history' || data.action === 'get_run_activity') {
       const sessionId = typeof data.sessionId === 'string' ? data.sessionId : null;
-      const provider = Object.hasOwn(profileDirs, data.provider) ? data.provider : 'deepseek';
+      const provider = normalizeProvider(data.provider);
       if (data.action === 'get_run_history') {
         const offset = Number.isSafeInteger(data.offset) && data.offset > 0 ? data.offset : 0;
         ws.send(JSON.stringify({ event: 'run_history', requestId: data.requestId,
@@ -2567,7 +2737,7 @@ wss.on('connection', (ws) => {
         ws.send(JSON.stringify({ event: 'run_busy', ...describeRun(activeRun), requestId: data.requestId }));
         return;
       }
-      const provider = ['gemini', 'chatgpt'].includes(data.provider) ? data.provider : 'deepseek';
+      const provider = normalizeProvider(data.provider);
       const controller = new AbortController();
       const run = {
         id: crypto.randomUUID(), provider, sessionId: currentSessionId,
@@ -2597,18 +2767,23 @@ wss.on('connection', (ws) => {
           run.finalEvent = { event: 'task_stopped', message: err.message };
         }
       } finally {
-        try { await run.stopCleanup; }
-        catch (error) { console.warn('Run stop cleanup failed:', error.message); }
+        let stopConfirmed;
+        try { stopConfirmed = await run.stopCleanup; }
+        catch (error) {
+          stopConfirmed = false;
+          console.warn('Run stop cleanup failed:', error.message);
+        }
         if (pendingPatch) {
           try { editStore.setStatus(pendingPatch.ids, 'rejected'); }
           catch (err) { console.warn('Failed to close pending patch:', err.message); }
         }
         pendingPatch = null;
         pendingCommand = null;
-        const final = run.signal.aborted
-          ? { event: 'task_stopped', message: shuttingDown ? 'Engine closed during the run.' : tS('taskStopped') }
-          : run.finalEvent;
-        const outcome = run.signal.aborted ? (shuttingDown ? 'interrupted' : 'stopped')
+        const stopUnconfirmed = run.provider === 'zai' && stopConfirmed === false;
+        const stopMessage = shuttingDown ? 'Engine closed during the run.'
+          : tS(stopUnconfirmed ? 'zaiStopUnconfirmed' : 'taskStopped');
+        const final = run.signal.aborted ? { event: 'task_stopped', message: stopMessage } : run.finalEvent;
+        const outcome = run.signal.aborted ? (shuttingDown || stopUnconfirmed ? 'interrupted' : 'stopped')
           : final.outcome || (final.event === 'task_finished' ? 'completed' : 'failed');
         if (run.activityStarted) {
           try {
@@ -2617,6 +2792,9 @@ wss.on('connection', (ws) => {
           } catch (error) {
             console.error('Failed to save run outcome:', error.message);
           }
+        }
+        if (run.signal.aborted && stopUnconfirmed && !shuttingDown) {
+          broadcast({ ...describeRun(run), event: 'error', requestId: data.requestId, message: stopMessage });
         }
         activeRun = null;
         broadcast({ ...describeRun(run), ...final, requestId: data.requestId, promptSent: run.promptSent });
@@ -2650,7 +2828,7 @@ wss.on('connection', (ws) => {
 
     if (navigating) {
       const session = data.sessionId && sessionStore.loadSession(data.sessionId, 30);
-      const provider = session?.provider || (Object.hasOwn(profileDirs, data.provider) ? data.provider : 'deepseek');
+      const provider = session?.provider || normalizeProvider(data.provider);
       const reply = (event, fields) => {
         if (generation === navigationGeneration && ws.readyState === 1) {
           ws.send(JSON.stringify({ event, navigationId: data.navigationId, provider, ...fields }));
@@ -2682,6 +2860,13 @@ wss.on('connection', (ws) => {
           if (status === 'ready' && (!opened || !isNewPage(provider, page.url()))) status = 'temporary';
         }
         if (status === 'ready') markConnected(provider);
+        if (provider === 'zai' && ['sign_in', 'temporary'].includes(status)) {
+          const page = providerPage(provider);
+          const diag = await diagnoseZaiSession(page);
+          if (generation === navigationGeneration && ['captcha', 'login_page'].includes(diag.status)) {
+            await showZaiSignIn(page, diag);
+          }
+        }
       } catch (error) {
         status = providerPage(provider) && !providerPage(provider).isClosed() ? 'temporary' : 'disconnected';
         detail = error.message;
@@ -2692,15 +2877,15 @@ wss.on('connection', (ws) => {
     }
 
     if (data.action === 'stage_attachments') {
-      const provider = data.provider === 'gemini' ? 'gemini' : data.provider === 'chatgpt' ? 'chatgpt' : 'deepseek';
-      const atts = Array.isArray(data.attachments) ? data.attachments.slice(0, 10) : [];
+      const provider = normalizeProvider(data.provider);
+      const atts = Array.isArray(data.attachments) ? data.attachments.slice(0, MAX_PROMPT_ATTACHMENTS) : [];
       for (const att of atts) {
         await enqueueStaging(provider, () => stageOneAttachment(provider, att));
       }
     }
 
     if (data.action === 'unstage_attachment') {
-      const provider = data.provider === 'gemini' ? 'gemini' : data.provider === 'chatgpt' ? 'chatgpt' : 'deepseek';
+      const provider = normalizeProvider(data.provider);
       if (data.id) await enqueueStaging(provider, () => unstageOne(provider, String(data.id)));
     }
 
@@ -2987,7 +3172,10 @@ wss.on('connection', (ws) => {
       ws.send(JSON.stringify({ event: 'sessions_list', sessions: earlySessions, currentSessionId }));
     } catch {}
     ws.send(JSON.stringify({ event: 'terminal_history', logs: terminalLogs }));
-    ws.send(JSON.stringify({ event: 'providers_status', deepseek: deepseekStatus, gemini: geminiStatus, chatgpt: chatgptStatus, active: activeProvider }));
+    ws.send(JSON.stringify({ event: 'providers_status', deepseek: deepseekStatus, gemini: geminiStatus, chatgpt: chatgptStatus, zai: zaiStatus, active: activeProvider }));
+    if (Date.now() < zaiRateCooldownUntil) {
+      ws.send(JSON.stringify({ event: 'zai_rate_limit', until: zaiRateCooldownUntil }));
+    }
     ws.send(JSON.stringify({ event: 'thinking_level', level: geminiThinkingLevel }));
     ws.send(JSON.stringify({ event: 'chatgpt_think_status', enabled: chatgptThinkEnabled }));
     if (currentTools) {
@@ -3024,8 +3212,8 @@ let autoRestoreStarted = false;
 async function autoRestoreDefaultProvider(provider) {
   if (autoRestoreStarted) return;
   autoRestoreStarted = true;
-  if (activeProvider || browserContext || geminiContext || chatgptContext) return;
-  const prov = provider === 'chatgpt' ? 'chatgpt' : provider === 'gemini' ? 'gemini' : 'deepseek';
+  if (activeProvider || browserContext || geminiContext || chatgptContext || zaiContext) return;
+  const prov = normalizeProvider(provider);
   defaultProvider = prov;
   try { await fs.access(profileDirs[prov]); } catch { return; }
   try {
@@ -3050,10 +3238,13 @@ async function gracefulShutdown(signal) {
   try { if (browserContext) closers.push(releaseProviderContext(browserContext).catch(() => {})); } catch {}
   try { if (geminiContext) closers.push(releaseProviderContext(geminiContext).catch(() => {})); } catch {}
   try { if (chatgptContext) closers.push(releaseProviderContext(chatgptContext).catch(() => {})); } catch {}
+  try { if (zaiContext) closers.push(releaseProviderContext(zaiContext).catch(() => {})); } catch {}
+  clearInterval(zaiLoginCheckTimer);
   try { await Promise.race([Promise.all(closers), new Promise(r => setTimeout(r, 4000))]); } catch {}
   browserContext = null; activePage = null;
   geminiContext = null; activeGeminiPage = null;
   chatgptContext = null; activeChatGptPage = null;
+  zaiContext = null; activeZaiPage = null;
   try { if (cdpBrowser && cdpBrowser.isConnected()) await cdpBrowser.close().catch(() => {}); } catch {}
   cdpBrowser = null;
   // Close WS clients and HTTP server

@@ -14,7 +14,7 @@ import {
   PanelLeft,
   ChevronDown
 } from 'lucide-react';
-import { Attachment, RightPanelTab } from '../../types';
+import { Attachment, RightPanelTab, ZaiThinkingLevel } from '../../types';
 import { alertDialog } from '../modals/AppDialog';
 import { SKILLS, SkillDef, getSkillText } from '../../utils/skills';
 import { Tooltip } from '../shared/Tooltip';
@@ -54,10 +54,12 @@ interface EmptyStateProps {
   onTogglePanel?: () => void;
   isSidebarOpen?: boolean;
   onToggleSidebar?: () => void;
-  selectedProvider: 'deepseek' | 'gemini' | 'chatgpt';
-  onSelectProvider: (provider: 'deepseek' | 'gemini' | 'chatgpt') => void;
+  selectedProvider: 'deepseek' | 'gemini' | 'chatgpt' | 'zai';
+  onSelectProvider: (provider: 'deepseek' | 'gemini' | 'chatgpt' | 'zai') => void;
   geminiThinking?: 'low' | 'medium' | 'high';
   onCycleThinking?: () => void;
+  zaiThinking?: ZaiThinkingLevel;
+  onCycleZaiThinking?: () => void;
   chatgptThink?: boolean;
   onToggleChatgptThink?: () => void;
   providers: ProvidersStatus;
@@ -87,6 +89,8 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   onSelectProvider,
   geminiThinking,
   onCycleThinking,
+  zaiThinking,
+  onCycleZaiThinking,
   chatgptThink = true,
   onToggleChatgptThink,
   providers,
@@ -166,7 +170,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   const handleSend = () => {
     if (sendBlocked) return;
     if (inputVal.length > maxMessageChars) {
-      const higherModels = getHigherLimitProviderNames(maxMessageChars);
+      const higherModels = isAndroid ? [] : getHigherLimitProviderNames(maxMessageChars);
       const hint = higherModels.length
         ? t.msgTooLongSwitchHint(higherModels.join(' / '))
         : t.msgTooLongShortenHint;
@@ -472,6 +476,21 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                     <Sparkles size={11} />
                     <span style={{ fontWeight: 600, textTransform: 'capitalize' }}>{geminiThinking || 'medium'}</span>
                   </button>
+                ) : selectedProvider === 'zai' ? (
+                  <button
+                    onClick={onCycleZaiThinking}
+                    title={t.zaiThinkTip(zaiThinking || 'high')}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: 5, fontSize: 11,
+                      color: '#8b5cf6', padding: '3px 8px', borderRadius: 8,
+                      background: 'rgba(139,92,246,0.12)', border: '1px solid rgba(139,92,246,0.4)',
+                      flexShrink: 0, cursor: 'pointer'
+                    }}
+                  >
+                    <Sparkles size={11} />
+                    <span style={{ fontWeight: 600, textTransform: 'capitalize' }}>{zaiThinking || 'high'}</span>
+                  </button>
+
                 ) : (
                   <button
                     onClick={onToggleChatgptThink}

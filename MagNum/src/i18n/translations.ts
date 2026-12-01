@@ -120,8 +120,10 @@ export const translations = {
     deepThinkOn: 'DeepThink reasoning is ON',
     deepThinkOff: 'DeepThink reasoning is OFF',
     geminiThinkTip: (lv: string) => `Gemini Thinking Level: ${lv} — click to change (Low / Medium / High)`,
+    zaiThinkTip: (lv: string) => `Z.ai Effort Level: ${lv} — click to change (Low / High / Max)`,
     chatgptThinkOn: 'Think is ON (default) — extended reasoning',
     chatgptThinkOff: 'Think is OFF — click to enable',
+
     inputIdlePlaceholder: 'Send follow-up... (Ctrl+V screenshot or drop files here)',
     inputRunningPlaceholder: 'Assistant is working... you can type your next message once it finishes',
     attachFilesTip: (max: number) => `Attach files / images (max ${max}, 100MB each)`,
@@ -465,8 +467,10 @@ export const translations = {
     deepThinkOn: 'حالت استدلال عمیق \u200FDeepThink\u200F روشن است',
     deepThinkOff: 'حالت استدلال عمیق \u200FDeepThink\u200F خاموش است',
     geminiThinkTip: (lv: string) => `سطح استدلال \u200FGemini\u200F: \u200F${lv}\u200F — برای تغییر کلیک کنید (\u200FLow / Medium / High\u200F)`,
+    zaiThinkTip: (lv: string) => `سطح تفکر \u200FZ.ai\u200F: \u200F${lv}\u200F — برای تغییر کلیک کنید (\u200FLow / High / Max\u200F)`,
     chatgptThinkOn: 'حالت \u200FThink\u200F روشن است (پیش‌فرض) — استدلال عمیق',
     chatgptThinkOff: 'حالت \u200FThink\u200F خاموش است — برای فعال‌سازی کلیک کنید',
+
     inputIdlePlaceholder: 'پیام بعدی را بنویسید... (با \u200FCtrl+V\u200F تصویر بچسبانید یا فایل رها کنید)',
     inputRunningPlaceholder: 'دستیار در حال کار است... پیام بعدی را می‌توانید پس از پایان کار ارسال کنید',
     attachFilesTip: (max: number) => `پیوست فایل یا تصویر (حداکثر \u200F${max}\u200F مورد، هرکدام تا \u200F100MB\u200F)`,

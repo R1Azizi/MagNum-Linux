@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const backend = path.resolve(__dirname, '../src-tauri/resources/backend');
@@ -25,7 +26,11 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
   let server, socket;
   t.after(async () => {
     socket?.terminate();
-    if (server) { const exit = once(server, 'exit'); server.kill(); await exit; }
+    if (server && server.exitCode === null && server.signalCode === null) {
+      const exit = once(server, 'exit');
+      server.kill();
+      await exit;
+    }
     await Promise.all(contexts.map(context => context.close()));
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   });
@@ -33,24 +38,125 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
   for (const [provider, profile, url] of [
     ['deepseek', 'magnum-profile', 'https://chat.deepseek.com/a/chat/s/test'],
     ['gemini', 'gemini-profile', 'https://aistudio.google.com/u/0/prompts/test'],
-    ['chatgpt', 'chatgpt-profile', 'https://chatgpt.com/c/test']
+    ['chatgpt', 'chatgpt-profile', 'https://chatgpt.com/c/test'],
+    ['zai', 'zai-profile', 'https://chat.z.ai/c/test']
   ]) {
     const context = await chromium.launchPersistentContext(path.join(dir, profile), launchOptions);
     contexts.push(context);
     const [unrelated] = context.pages();
     await unrelated.goto('data:text/html,unrelated');
     const page = await context.newPage();
-    const fixture = { provider, url, page, unrelated, response: 200 };
+    const fixture = { provider, url, page, unrelated, response: 200, account: 'zai-original' };
     fixtures.push(fixture);
     await context.route('https://**/*', route => {
       const target = route.request().url();
+      if (provider === 'zai' && target === 'https://chat.z.ai/api/v1/auths/') {
+        return route.fulfill({ json: { id: fixture.account } });
+      }
+      if (provider === 'zai' && fixture.firstTurn) {
+        const { id, immediateRoute, decoy } = fixture.firstTurn;
+        if (target === 'https://chat.z.ai/api/v1/chats/new') {
+          const chat = route.request().postDataJSON().chat;
+          const [user] = Object.values(chat.history.messages);
+          assert.equal(user.role, 'user');
+          return route.fulfill({ json: { id: user.content === 'An unrelated question' ? 'unrelated' : id } });
+        }
+        if (target === 'https://chat.z.ai/' || target === 'https://chat.z.ai/c/unrelated') {
+          const unrelated = target.endsWith('/unrelated');
+          return route.fulfill({ contentType: 'text/html', body: `
+            <div id="messages-container">${unrelated ? `
+              <div class="user-message">An unrelated question</div>
+              <div id="message-old"><div class="chat-assistant"><pre class="chat-markdown">{"action":"finish","params":{"summary":"Old unrelated reply"}}</pre></div>
+              <button class="copy-response-button">Copy</button></div>` : ''}</div>
+            <button class="modelSelectorButton">GLM-5.3-Flash High</button>
+            <div class="messageInputContainer"><form>
+              <textarea id="chat-input"></textarea>
+              <button type="button" id="send-message-button">Send</button>
+              <button type="button" id="stop-button" aria-label="Stop" hidden>Stop</button>
+            </form></div>
+            <script>
+              const input = document.querySelector('#chat-input');
+              const send = document.querySelector('#send-message-button');
+              const stop = document.querySelector('#stop-button');
+              const messages = document.querySelector('#messages-container');
+              window.showStop = () => { stop.hidden = false; };
+              window.confirmStop = () => { stop.hidden = true; };
+              window.completeTurn = () => {
+                stop.hidden = true;
+                messages.insertAdjacentHTML('beforeend', '<div id="message-actual"><div class="chat-assistant"><pre class="chat-markdown"></pre></div><button class="copy-response-button">Copy</button></div>');
+                messages.querySelector('pre').textContent = JSON.stringify({ action: 'finish', params: { summary: 'Owned first reply' } });
+              };
+              stop.onclick = () => {
+                document.body.dataset.stopClicked = 'yes';
+              };
+              send.onclick = async () => {
+                if (!input.value) return;
+                const message = { id: 'submitted-user', role: 'user', parentId: null, content: input.value };
+                input.value = '';
+                send.disabled = true;
+                const user = document.createElement('div');
+                user.className = 'user-message';
+                user.id = 'message-' + message.id;
+                user.textContent = message.content;
+                messages.append(user);
+                const create = turn => fetch('/api/v1/chats/new', {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ chat: { history: { messages: { [turn.id]: turn } } } })
+                }).then(response => response.json());
+                if (${Boolean(decoy)}) await create({ ...message, id: 'decoy-user', content: 'An unrelated question' });
+                const created = await create(message);
+                if (${Boolean(immediateRoute)}) {
+                  history.replaceState(null, '', '/c/' + created.id);
+                  window.showStop();
+                }
+                document.body.dataset.created = created.id;
+              };
+            </script>` });
+        }
+      }
       return route.fulfill({
         status: target === url ? fixture.response : 200,
         contentType: 'text/html',
         body: fixture.response === 403 && target === url ? 'You do not have permission to access this chat' : `
           <div class="ds-message" data-message-author-role="user"><ms-chat-turn>Original history</ms-chat-turn></div>
-          <textarea id="prompt-textarea"></textarea>
+          ${provider === 'zai' ? `
+            <div id="messages-container"><div class="user-message">Existing Z.ai turn</div></div>
+            <button class="modelSelectorButton">GLM-5.3-Flash High</button>
+            <div role="menu" data-state="open" style="width: 240px; height: 75px" hidden>
+              Effort <span id="effort">High</span><input type="range" min="0" max="2" value="1" style="width: 200px">
+            </div>
+            <div class="messageInputContainer">
+              <textarea id="chat-input"></textarea><button id="send-message-button">Send</button>
+              <input type="file" multiple hidden><span id="attached"></span>
+            </div>
+          ` : '<textarea id="prompt-textarea"></textarea>'}
           <script>
+            let turns = 0;
+            const model = document.querySelector('.modelSelectorButton');
+            if (model) {
+              const menu = document.querySelector('[role=menu]');
+              model.onclick = () => menu.hidden = !menu.hidden;
+              document.querySelector('input[type="file"]').onchange = event => {
+                document.querySelector('#attached').textContent = Array.from(event.target.files, file => file.name).join(' ');
+              };
+              menu.querySelector('input').oninput = event => {
+                const effort = ['Low', 'High', 'Max'][Number(event.target.value)];
+                document.querySelector('#effort').textContent = effort;
+                model.textContent = 'GLM-5.3-Flash ' + effort;
+              };
+              document.addEventListener('keydown', event => { if (event.key === 'Escape') menu.hidden = true; });
+            }
+            document.querySelector('#send-message-button')?.addEventListener('click', event => {
+              const input = document.querySelector('textarea');
+              if (!input.value) return;
+              input.value = '';
+              event.target.disabled = true;
+              const turn = document.createElement('div');
+              turn.id = 'message-' + ++turns;
+              turn.innerHTML = '<div class="chat-assistant"><pre class="chat-markdown"></pre></div><button class="copy-response-button">Copy</button>';
+              turn.querySelector('pre').textContent = JSON.stringify({ action: 'execute_command', params: { command: 'node -v' } });
+              document.querySelector('#messages-container').append(turn);
+            });
             if (${target === fixture.redirectFrom}) history.replaceState(null, '', ${JSON.stringify(url)});
             const input = document.querySelector('textarea');
             if (${Boolean(fixture.changeOnInput)}) input.addEventListener('input', () => history.pushState(null, '', '/u/0/prompts/new_chat'));
@@ -64,21 +170,26 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
       });
     });
     await page.goto(url);
-    const session = store.createSession(provider, { provider, accountKey: JSON.stringify([provider, profile]) });
+    const session = store.createSession(provider, {
+      provider, accountKey: JSON.stringify([provider, profile]),
+      accountIdentity: provider === 'zai' ? createHash('sha256').update(fixture.account).digest('hex') : undefined
+    });
     session.deepseekUrl = url;
     store.saveSession(session);
     store.appendMessage(session.id, { role: 'user', text: provider + ' history' });
     fixture.id = session.id;
   }
   server = spawn(process.execPath, ['server.js'], { cwd: backend, env: { ...process.env, MAGNUM_BACKEND_PORT: '0' }, stdio: 'ignore' });
-  await fs.stat(path.join(dir, '.ws-token')).catch(async () => {
-    for (let i = 0; i < 100; ++i) {
-      await delay(50);
-      if (await fs.stat(path.join(dir, '.ws-token')).catch(() => null)) return;
-    }
-  });
   const read = file => fs.readFile(path.join(dir, file), 'utf8');
-  socket = new WebSocket('ws://127.0.0.1:' + await read('.backend-port') + '?token=' + await read('.ws-token'));
+  let port, token;
+  for (let i = 0; i < 300; i++) {
+    [port, token] = await Promise.all(['.backend-port', '.ws-token'].map(file => read(file).catch(() => null)));
+    if (port && token) break;
+    if (server.exitCode !== null) assert.fail(`Backend exited during startup with code ${server.exitCode}`);
+    await delay(50);
+  }
+  assert.ok(port && token, 'Backend must publish both the bound port and authentication token');
+  socket = new WebSocket(`ws://127.0.0.1:${port}?token=${token}`);
   const events = [];
   socket.on('message', raw => events.push(JSON.parse(raw)));
   await once(socket, 'open');
@@ -166,7 +277,68 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
   for (let i = 0; i < 100 && !events.some(e => e.event === 'task_stopped' && e.sessionId === differentOwner.id); i++) await delay(50);
   assert.ok(events.some(e => e.event === 'session_access' && e.runId && e.status === 'denied'));
   assert.equal(store.loadSession(differentOwner.id).messageCount, 0);
-  assert.equal(store.getSessions().length, 7);
+  assert.equal(store.getSessions().length, 8);
+
+  await t.test('Z.ai keeps saved chats account-scoped and uses the reserved run through reconnect and Stop', async () => {
+    const zai = fixtures[3];
+    assert.equal(conversationPath('zai', zai.url), '/c/test');
+    assert.equal(conversationPath('zai', 'https://other.example/c/test'), null);
+    assert.equal(conversationPath('zai', 'https://chat.z.ai/c/test/elsewhere'), null);
+    const waitForEvent = async predicate => {
+      const deadline = Date.now() + 45000;
+      while (Date.now() < deadline) {
+        const event = events.find(predicate);
+        if (event) return event;
+        await delay(50);
+      }
+      assert.fail(`Timed out waiting for Z.ai engine event. Recent events: ${events.slice(-8).map(e => e.event).join(', ')}`);
+    };
+    zai.account = 'zai-second';
+    assert.equal((await navigate(zai)).status, 'denied');
+    send('send_prompt', { provider: 'zai', sessionId: zai.id, prompt: 'Stay local', requestId: 'zai-wrong-account' });
+    const wrongAccount = await waitForEvent(e => e.event === 'task_stopped' && e.requestId === 'zai-wrong-account');
+    assert.equal(wrongAccount.promptSent, false);
+    assert.ok(events.some(e => e.event === 'session_access' && e.requestId === 'zai-wrong-account' && e.status === 'denied'));
+    assert.equal(store.loadSession(zai.id).messageCount, 1);
+
+    zai.account = 'zai-original';
+    assert.equal((await navigate(zai)).status, 'ready');
+    send('set_zai_thinking', { level: 'max' });
+    await waitForEvent(e => e.event === 'zai_thinking_level' && e.level === 'max');
+    send('send_prompt', { provider: 'zai', sessionId: zai.id, prompt: 'x'.repeat(150001), requestId: 'zai-limit' });
+    const tooLong = await waitForEvent(e => e.event === 'task_stopped' && e.requestId === 'zai-limit');
+    assert.match(tooLong.message, /150000-character limit/);
+    send('send_prompt', {
+      provider: 'zai', sessionId: zai.id, prompt: 'Check the runtime version', requestId: 'zai-run',
+      attachments: Array.from({ length: 11 }, (_, i) => ({
+        id: 'zai-file-' + i, name: 'fixture-' + i + '.txt', type: 'text/plain', size: 5, base64: 'aGVsbG8='
+      }))
+    });
+    const proposal = await waitForEvent(e => e.event === 'command_proposed' && e.provider === 'zai');
+    assert.equal(proposal.sessionId, zai.id);
+    assert.equal(proposal.command, 'node -v');
+    assert.equal(await zai.page.locator('.modelSelectorButton').textContent(), 'GLM-5.3-Flash Max');
+    assert.equal((await zai.page.locator('#attached').textContent()).split(' ').length, 10);
+    assert.equal(store.loadSession(zai.id).messages.at(-1).attachments.length, 10);
+    send('approve_command', { runId: 'different-run' });
+    send('send_prompt', { provider: 'zai', sessionId: zai.id, prompt: 'Second request', requestId: 'zai-busy' });
+    const busy = await waitForEvent(e => e.event === 'run_busy' && e.requestId === 'zai-busy');
+    assert.equal(busy.runId, proposal.runId);
+    const reconnected = new WebSocket('ws://127.0.0.1:' + await read('.backend-port') + '?token=' + await read('.ws-token'));
+    try {
+      const [raw] = await once(reconnected, 'message');
+      const restored = JSON.parse(raw);
+      assert.equal(restored.run.runId, proposal.runId);
+      assert.equal(restored.pendingCommand, 'node -v');
+      reconnected.send(JSON.stringify({ action: 'stop_task', runId: proposal.runId }));
+      const final = await waitForEvent(e => e.event === 'task_stopped' && e.requestId === 'zai-run');
+      assert.equal(final.runId, proposal.runId);
+      assert.equal(final.promptSent, true);
+      assert.equal(events.filter(e => /^task_(finished|stopped)$/.test(e.event) && e.runId === proposal.runId).length, 1);
+      assert.equal(events.some(e => e.event === 'command_result' && e.runId === proposal.runId), false);
+    } finally { reconnected.terminate(); }
+    assert.equal(store.loadSession(zai.id).deepseekUrl, zai.url);
+  });
   await t.test('built chat UI gates Send and restores the selected provider', async uiTest => {
     const dist = path.resolve(__dirname, '../dist');
     if (!await fs.stat(path.join(dist, 'index.html')).catch(() => null)) return uiTest.skip('Run npm run build first');
@@ -204,7 +376,120 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
     await ui.locator('aside').getByRole('button', { name: 'New Chat' }).click();
     await ui.getByTitle('AI model & connection').waitFor();
     assert.match(await ui.getByTitle('AI model & connection').textContent(), /DeepSeek/);
+    await ui.getByTitle('AI model & connection').click();
+    await ui.locator('.provider-menu').getByText('Z.ai', { exact: true }).click();
+    await ui.waitForFunction(() => document.querySelector('main textarea')?.maxLength === 150000);
+    await ui.evaluate(id => {
+      localStorage.setItem('magnum_default_provider', 'zai');
+      localStorage.setItem('magnum_last_chat_zai', id);
+      localStorage.setItem('magnum_zai_thinking', 'max');
+    }, fixtures[3].id);
+    await ui.reload();
+    await ui.locator('main').getByText('zai history', { exact: true }).first().waitFor();
+    assert.equal(await ui.locator('main textarea').getAttribute('maxlength'), '150000');
+    await ui.getByTitle(/^Z\.ai Effort Level: max/).waitFor();
   });
+
+  const zai = fixtures[3];
+  async function waitForZaiEvent(predicate) {
+    const deadline = Date.now() + 45000;
+    while (Date.now() < deadline) {
+      const event = events.find(predicate);
+      if (event) return event;
+      await delay(50);
+    }
+    assert.fail('Timed out waiting for first-turn Z.ai engine event');
+  }
+
+  async function startZaiFirstTurn(requestId, fixtureOptions = {}) {
+    zai.firstTurn = { id: requestId, ...fixtureOptions };
+    assert.equal((await navigate(zai, 'new_chat')).status, 'ready');
+    send('set_zai_thinking', { level: 'high' });
+    send('send_prompt', { provider: 'zai', sessionId: null, prompt: 'Say hello', requestId });
+    const run = await waitForZaiEvent(e => e.event === 'run_started' && e.requestId === requestId);
+    await zai.page.waitForFunction(id => document.body.dataset.created === id, requestId);
+    return run;
+  }
+
+  const isTerminal = e => e.event === 'task_finished' || e.event === 'task_stopped';
+  const terminalFor = run => waitForZaiEvent(e => e.runId === run.runId && isTerminal(e));
+  const assertSingleTerminal = run => {
+    assert.equal(events.filter(e => e.runId === run.runId && isTerminal(e)).length, 1);
+  };
+
+  await t.test('Z.ai first-turn ownership rejects an unrelated route after send acknowledgement', async () => {
+    const unrelated = await startZaiFirstTurn('zai-unrelated', { decoy: true });
+    const acknowledged = await waitForZaiEvent(e => e.runId === unrelated.runId && e.event === 'sessions_list'
+      && e.sessions.some(session => session.id === e.sessionId && session.messageCount === 1));
+    const localId = acknowledged.sessionId;
+    assert.equal(zai.page.url(), 'https://chat.z.ai/');
+    assert.equal(store.loadSession(localId).messages[0].text, 'Say hello');
+    await zai.page.goto('https://chat.z.ai/c/unrelated');
+    const stopped = await terminalFor(unrelated);
+    assert.equal(stopped.event, 'task_stopped');
+    assert.equal(stopped.promptSent, true);
+    assert.equal(store.loadSession(localId).deepseekUrl, undefined);
+    assert.deepEqual(store.loadSession(localId).messages.map(message => message.text), ['Say hello']);
+    assert.equal(events.some(e => e.runId === unrelated.runId && e.event === 'agent_streaming'), false);
+    assertSingleTerminal(unrelated);
+
+    const owned = await startZaiFirstTurn('zai-owned', { immediateRoute: true });
+    await zai.page.evaluate(() => window.completeTurn());
+    const finished = await terminalFor(owned);
+    assert.equal(finished.event, 'task_finished');
+    assert.equal(finished.promptSent, true);
+    const saved = store.loadSession(finished.sessionId);
+    assert.equal(saved.deepseekUrl, 'https://chat.z.ai/c/zai-owned');
+    assert.equal(saved.messages.at(-1).text, 'Owned first reply');
+    assertSingleTerminal(owned);
+    zai.firstTurn = null;
+  });
+
+  await t.test('Z.ai first-turn Stop confirms only cancellation of the owned provider generation', async () => {
+    const owned = await startZaiFirstTurn('zai-owned-stop', { immediateRoute: true });
+    assert.equal(zai.page.url(), 'https://chat.z.ai/c/zai-owned-stop');
+    assert.equal(events.some(e => e.runId === owned.runId && e.event === 'sessions_list'
+      && e.sessions.some(session => session.id === e.sessionId && session.messageCount > 0)), false);
+    send('stop_task', { runId: owned.runId });
+    send('stop_task', { runId: owned.runId });
+    await zai.page.waitForFunction(() => document.body.dataset.stopClicked === 'yes', null, { timeout: 5000 });
+    await delay(1400); // Keep the provider running beyond the send acknowledgement window.
+    assert.equal(events.some(e => e.runId === owned.runId && isTerminal(e)), false);
+    await zai.page.evaluate(() => window.confirmStop());
+    const stopped = await terminalFor(owned);
+    assert.equal(stopped.event, 'task_stopped');
+    assert.equal(await zai.page.getByRole('button', { name: 'Stop' }).isVisible(), false);
+    assert.match(stopped.message, /Task stopped by user/);
+    assertSingleTerminal(owned);
+
+    const unrelated = await startZaiFirstTurn('zai-unrelated-stop');
+    await zai.page.goto('https://chat.z.ai/c/unrelated');
+    await zai.page.evaluate(() => window.showStop());
+    send('stop_task', { runId: unrelated.runId });
+    const unconfirmed = await terminalFor(unrelated);
+    assert.equal(unconfirmed.event, 'task_stopped');
+    assert.match(unconfirmed.message, /could not confirm.*Z\.ai/i);
+    assert.equal(await zai.page.locator('body').getAttribute('data-stop-clicked'), null);
+    assert.equal(await zai.page.getByRole('button', { name: 'Stop' }).isVisible(), true);
+    assert.equal(store.loadSession(unconfirmed.sessionId).deepseekUrl, undefined);
+    assertSingleTerminal(unrelated);
+
+    const stuck = await startZaiFirstTurn('zai-stuck-stop', { immediateRoute: true });
+    send('stop_task', { runId: stuck.runId });
+    const stillRunning = await terminalFor(stuck);
+    assert.equal(stillRunning.event, 'task_stopped');
+    assert.match(stillRunning.message, /could not confirm.*Z\.ai/i);
+    assert.ok(events.some(e => e.runId === stuck.runId && e.event === 'error' && e.message === stillRunning.message));
+    assert.equal(store.listRuns(stillRunning.sessionId, 'zai', 0).runs[0].outcome, 'interrupted');
+    assert.equal(await zai.page.locator('body').getAttribute('data-stop-clicked'), 'yes');
+    assert.equal(await zai.page.getByRole('button', { name: 'Stop' }).isVisible(), true);
+    await zai.page.evaluate(() => window.completeTurn());
+    assert.equal((await navigate(zai, 'new_chat')).status, 'ready');
+    assert.equal(store.loadSession(stillRunning.sessionId).messages.some(message => message.text === 'Owned first reply'), false);
+    zai.firstTurn = null;
+    assertSingleTerminal(stuck);
+  });
+
 
 });
 

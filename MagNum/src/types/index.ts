@@ -73,7 +73,8 @@ export interface AndroidFilePreview {
   wait?: AndroidWorkspaceWait;
 }
 
-export type ModelProvider = 'deepseek' | 'gemini' | 'chatgpt';
+export type ModelProvider = 'deepseek' | 'gemini' | 'chatgpt' | 'zai';
+export type ZaiThinkingLevel = 'low' | 'high' | 'max';
 
 export interface SessionMeta {
   id: string;

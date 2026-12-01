@@ -1,8 +1,8 @@
 import React from 'react';
 
-export type ProviderId = 'deepseek' | 'gemini' | 'chatgpt';
+export type ProviderId = 'deepseek' | 'gemini' | 'chatgpt' | 'zai';
 
-const PROVIDER_IDS: readonly ProviderId[] = ['deepseek', 'gemini', 'chatgpt'] as const;
+const PROVIDER_IDS: readonly ProviderId[] = ['deepseek', 'gemini', 'chatgpt', 'zai'] as const;
 
 export const PROVIDER_LOGO_DIR = 'MagNum/src/assets/providers';
 
@@ -19,7 +19,8 @@ const baseName = (p: string) =>
 const resolved: Record<ProviderId, string | null> = {
   deepseek: null,
   gemini: null,
-  chatgpt: null
+  chatgpt: null,
+  zai: null
 };
 
 // پاس ۱: تطابق دقیق نام (deepseek.svg)

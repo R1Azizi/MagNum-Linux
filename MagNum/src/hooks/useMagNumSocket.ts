@@ -16,11 +16,12 @@ import {
   bindAttachmentSender, stageAttachments as stageAtts,
   unstageAttachment as unstageAtt
 } from '../utils/attachmentStaging';
+import type { ProvidersStatus } from '../components/layout/ConnectionDock';
 import { getModelCharLimit, getProviderDisplayName } from '../utils/providerLimits';
 
-const PROVIDER_IDS = ['deepseek', 'gemini', 'chatgpt'] as const;
+const PROVIDER_IDS = ['deepseek', 'gemini', 'chatgpt', 'zai'] as const;
 type ProviderId = ModelProvider;
-type LimitedProvider = Extract<ProviderId, 'gemini' | 'chatgpt'>;
+type LimitedProvider = Extract<ProviderId, 'gemini' | 'chatgpt' | 'zai'>;
 const accessLabels = {
   checking: 'checkingAccess',
   missing: 'missingAccess',
@@ -147,7 +148,7 @@ const lastErrorRef = useRef<{ text: string; ts: number }>({ text: '', ts: 0 });
   const [agentStatus, setAgentStatus] = useState<string>('');
 const [networkRetry, setNetworkRetry] = useState<{ attempt: number; max: number } | null>(null);
   const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
-  const [cooldownUntil, setCooldownUntil] = useState<Record<LimitedProvider, number>>({ gemini: 0, chatgpt: 0 });
+  const [cooldownUntil, setCooldownUntil] = useState<Record<LimitedProvider, number>>({ gemini: 0, chatgpt: 0, zai: 0 });
   const [isDeepThink, setIsDeepThink] = useState(readDeepThinkDefault);
   const [selectedProvider, setSelectedProvider] = useState<ProviderId>(readDefaultProvider);
   const navigationId = useRef(0);
@@ -167,6 +168,12 @@ const [networkRetry, setNetworkRetry] = useState<{ attempt: number; max: number 
   });
   const chatgptThinkRef = useRef(chatgptThink);
   useEffect(() => { chatgptThinkRef.current = chatgptThink; }, [chatgptThink]);
+  const [zaiThinking, setZaiThinkingLevel] = useState<'low' | 'high' | 'max'>(() => {
+    const saved = localStorage.getItem('magnum_zai_thinking');
+    return saved === 'low' || saved === 'max' ? saved : 'high';
+  });
+  const zaiThinkingRef = useRef(zaiThinking);
+  useEffect(() => { zaiThinkingRef.current = zaiThinking; }, [zaiThinking]);
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [pendingPatches, setPendingPatches] = useState<EditSummary[]>([]);
@@ -178,7 +185,9 @@ const [networkRetry, setNetworkRetry] = useState<{ attempt: number; max: number 
   const [totalMessageCount, setTotalMessageCount] = useState(0);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
-  const [providersStatus, setProvidersStatus] = useState<{ deepseek: 'disconnected' | 'connecting' | 'connected'; gemini: 'disconnected' | 'connecting' | 'connected'; chatgpt: 'disconnected' | 'connecting' | 'connected' }>({ deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'disconnected' });
+  const [providersStatus, setProvidersStatus] = useState<ProvidersStatus>({
+    deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'disconnected', zai: 'disconnected'
+  });
   const [androidTools, setAndroidTools] = useState<AndroidTool[] | null>(null);
   const [androidWorkspaceStatus, setAndroidWorkspaceStatus] = useState<AndroidWorkspaceStatus>({ busy: false });
   const [androidRunWorkspace, setAndroidRunWorkspace] = useState({ path: '', name: '' });
@@ -283,13 +292,12 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
           return;
         }
         const lang = localStorage.getItem('magnum_lang') === 'fa' ? 'fa' : 'en';
-        const savedDefault = localStorage.getItem('magnum_default_provider');
-        const defProvider = savedDefault === 'chatgpt' || savedDefault === 'gemini' ? savedDefault : 'deepseek';
-        socket?.send(JSON.stringify({ action: 'set_default_provider', provider: defProvider }));
+        socket?.send(JSON.stringify({ action: 'set_default_provider', provider: readDefaultProvider() }));
         socket?.send(JSON.stringify({ action: 'set_language', lang }));
         socket?.send(JSON.stringify({ action: 'set_chatgpt_think', enabled: localStorage.getItem('magnum_chatgpt_think') !== '0' }));
         socket?.send(JSON.stringify({ action: 'set_deep_think', enabled: localStorage.getItem('magnum_deepseek_deepthink') !== '0' }));
         socket?.send(JSON.stringify({ action: 'set_thinking_level', level: localStorage.getItem('magnum_gemini_thinking') || 'medium' }));
+        socket?.send(JSON.stringify({ action: 'set_zai_thinking', level: zaiThinkingRef.current }));
         socket?.send(JSON.stringify({ action: 'get_sessions' }));
         socket?.send(JSON.stringify({ action: 'get_terminal_logs' }));
         socket?.send(JSON.stringify({ action: 'get_recent_workspaces' }));
@@ -390,7 +398,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setAccountInfo({ isLoggedIn: data.isLoggedIn ?? true, email: data.email || 'DeepSeek Online' });
             setConnectionStatus(data.isLoggedIn ?? true ? 'connected' : 'disconnected');
             setProvidersStatus(p => (data.isLoggedIn ?? true)
-              ? { deepseek: 'connected', gemini: 'disconnected', chatgpt: 'disconnected' }
+              ? { deepseek: 'connected', gemini: 'disconnected', chatgpt: 'disconnected', zai: 'disconnected' }
               : { ...p, deepseek: 'disconnected' });
             setAgentStatus('');
             break;
@@ -480,8 +488,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setCurrentSessionId(data.session?.id || null);
             setMessages(resolveAtts(data.session?.messages || []));
             if (data.session?.provider) {
-              selectedRef.current = data.session.provider;
-              setSelectedProvider(data.session.provider);
+              selectedRef.current = isAndroid ? 'deepseek' : data.session.provider;
+              setSelectedProvider(selectedRef.current);
             }
             if (!isAndroid) {
               setPendingPatches([]);
@@ -558,8 +566,9 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             break;
           }
           case 'gemini_rate_limit':
-          case 'chatgpt_rate_limit': {
-            const provider = data.event === 'gemini_rate_limit' ? 'gemini' : 'chatgpt';
+          case 'chatgpt_rate_limit':
+          case 'zai_rate_limit': {
+            const provider = data.event === 'gemini_rate_limit' ? 'gemini' : data.event === 'zai_rate_limit' ? 'zai' : 'chatgpt';
             if (typeof data.until === 'number' && Number.isFinite(data.until)) {
               setCooldownClock(Date.now());
               setCooldownUntil(prev => ({ ...prev, [provider]: data.until }));
@@ -648,6 +657,13 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             if (data.level === 'low' || data.level === 'medium' || data.level === 'high') {
               setGeminiThinkingLevel(data.level);
               localStorage.setItem('magnum_gemini_thinking', data.level);
+            }
+            break;
+          case 'zai_thinking_level':
+            if (isAndroid) break;
+            if (data.level === 'low' || data.level === 'high' || data.level === 'max') {
+              setZaiThinkingLevel(data.level);
+              localStorage.setItem('magnum_zai_thinking', data.level);
             }
             break;
           case 'task_finished':
@@ -774,24 +790,36 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             break;
           case 'login_browser_opened':
             setAgentStatus(data.message || 'Browser window is open.');
-            if (data.provider === 'gemini') setProvidersStatus({ deepseek: 'disconnected', gemini: 'connecting', chatgpt: 'disconnected' });
-            else if (data.provider === 'chatgpt') setProvidersStatus({ deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'connecting' });
-            else { setProvidersStatus({ deepseek: 'connecting', gemini: 'disconnected', chatgpt: 'disconnected' }); setConnectionStatus('connecting'); }
+            if (data.provider === 'gemini') setProvidersStatus({ deepseek: 'disconnected', gemini: 'connecting', chatgpt: 'disconnected', zai: 'disconnected' });
+            else if (data.provider === 'chatgpt') setProvidersStatus({ deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'connecting', zai: 'disconnected' });
+            else if (data.provider === 'zai') setProvidersStatus({ deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'disconnected', zai: 'connecting' });
+            else { setProvidersStatus({ deepseek: 'connecting', gemini: 'disconnected', chatgpt: 'disconnected', zai: 'disconnected' }); setConnectionStatus('connecting'); }
             break;
           case 'providers_status':
-            setProvidersStatus({ deepseek: data.deepseek || 'disconnected', gemini: data.gemini || 'disconnected', chatgpt: data.chatgpt || 'disconnected' });
+             setProvidersStatus({
+               deepseek: data.deepseek || 'disconnected',
+               gemini: data.gemini || 'disconnected',
+               chatgpt: data.chatgpt || 'disconnected',
+               zai: data.zai || 'disconnected'
+             });
             break;
           case 'gemini_logged_in':
-            setProvidersStatus({ deepseek: 'disconnected', gemini: 'connected', chatgpt: 'disconnected' });
+            setProvidersStatus({ deepseek: 'disconnected', gemini: 'connected', chatgpt: 'disconnected', zai: 'disconnected' });
             break;
           case 'gemini_logged_out':
             setProvidersStatus(p => ({ ...p, gemini: 'disconnected' }));
             break;
           case 'chatgpt_logged_in':
-            setProvidersStatus({ deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'connected' });
+            setProvidersStatus({ deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'connected', zai: 'disconnected' });
             break;
           case 'chatgpt_logged_out':
             setProvidersStatus(p => ({ ...p, chatgpt: 'disconnected' }));
+            break;
+          case 'zai_logged_in':
+            setProvidersStatus({ deepseek: 'disconnected', gemini: 'disconnected', chatgpt: 'disconnected', zai: 'connected' });
+            break;
+          case 'zai_logged_out':
+            setProvidersStatus(p => ({ ...p, zai: 'disconnected' }));
             break;
           case 'chatgpt_think_status':
             setChatgptThinkState(Boolean(data.enabled));
@@ -1032,7 +1060,16 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     sendAction('set_chatgpt_think', { enabled });
   }, [sendAction]);
 
+  const setZaiThinking = useCallback((level: 'low' | 'high' | 'max') => {
+    if (isAndroid) return;
+    zaiThinkingRef.current = level;
+    setZaiThinkingLevel(level);
+    localStorage.setItem('magnum_zai_thinking', level);
+    sendAction('set_zai_thinking', { level });
+  }, [sendAction]);
+
   const setDefaultProvider = useCallback((p: ProviderId) => {
+    if (isAndroid && p !== 'deepseek') return;
     setDefaultProviderState(p);
     localStorage.setItem('magnum_default_provider', p);
     sendAction('set_default_provider', { provider: p });
@@ -1108,6 +1145,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
       provider: selectedProvider,
       thinkingLevel: geminiThinkingRef.current,
       chatgptThink: chatgptThinkRef.current,
+      ...(!isAndroid && selectedProvider === 'zai' ? { zaiThinking: zaiThinkingRef.current } : {}),
       deepThink: isDeepThink,
       autoApplyPatch,
       autoApproveCommand,
@@ -1193,6 +1231,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     setGeminiThinking,
     chatgptThink,
     setChatgptThink,
+    zaiThinking,
+    setZaiThinking,
     recentWorkspaces,
     androidTools, androidWorkspaceStatus, androidRunWorkspace, androidFolderName,
     sendAction,

@@ -314,7 +314,7 @@ function tabHost(page) {
 
 function providerSignInTab(page, hostname) {
   const host = tabHost(page);
-  return (hostname === 'aistudio.google.com' && host === 'accounts.google.com')
+  return (['aistudio.google.com', 'chat.z.ai'].includes(hostname) && host === 'accounts.google.com')
     || (hostname === 'chatgpt.com' && ['auth.openai.com', 'accounts.google.com', 'appleid.apple.com'].includes(host));
 }
 
@@ -370,7 +370,7 @@ async function launchStealthContext(userDataDir, options = {}) {
     throw err;
   }
 
-  await context.addInitScript(installStealth, { locale });
+  if (options.installOverrides !== false) await context.addInitScript(installStealth, { locale });
 
   if (process.env.STEALTH_DEBUG === '1') {
     console.log(`[stealth] channel=${channel || 'playwright-chromium'} locale=${locale} headless=${headless}`);

@@ -1,7 +1,7 @@
 import { isAndroid } from '../../utils/platform';
 import React, { useState, useRef, useEffect } from 'react';
 import { Plus, ArrowUp, RefreshCw, Square, Sparkles, Globe, MonitorOff, Brain } from 'lucide-react';
-import { Attachment } from '../../types';
+import { Attachment, ZaiThinkingLevel } from '../../types';
 import { alertDialog } from '../modals/AppDialog';
 import { AttachmentPreview } from '../shared/AttachmentViews';
 import { stageAttachments as stageToProvider, unstageAttachment } from '../../utils/attachmentStaging';
@@ -18,9 +18,11 @@ interface ChatInputBarProps {
   onStop: () => void;
   onOpenFolder: () => void;
   providerControl?: React.ReactNode;
-  provider?: 'deepseek' | 'gemini' | 'chatgpt';
+  provider?: 'deepseek' | 'gemini' | 'chatgpt' | 'zai';
   geminiThinking?: 'low' | 'medium' | 'high';
   onCycleThinking?: () => void;
+  zaiThinking?: ZaiThinkingLevel;
+  onCycleZaiThinking?: () => void;
   chatgptThink?: boolean;
   onToggleChatgptThink?: () => void;
   onShowBrowser?: () => void;
@@ -42,6 +44,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
   provider,
   geminiThinking,
   onCycleThinking,
+  zaiThinking,
+  onCycleZaiThinking,
   chatgptThink = true,
   onToggleChatgptThink,
   onShowBrowser,
@@ -307,6 +311,21 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
                 <span style={{ fontWeight: 600, textTransform: 'capitalize' }}>{geminiThinking || 'medium'}</span>
               </button>
             )}
+            {provider === 'zai' && (
+              <button
+                onClick={onCycleZaiThinking}
+                title={t.zaiThinkTip(zaiThinking || 'high')}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 5, fontSize: 11,
+                  color: '#8b5cf6', padding: '3px 8px', borderRadius: 8,
+                  background: 'rgba(139,92,246,0.12)', border: '1px solid rgba(139,92,246,0.4)',
+                  flexShrink: 0, cursor: 'pointer'
+                }}
+              >
+                <Sparkles size={11} />
+                <span style={{ fontWeight: 600, textTransform: 'capitalize' }}>{zaiThinking || 'high'}</span>
+              </button>
+            )}
             {provider === 'chatgpt' && (
               <button
                 onClick={onToggleChatgptThink}
@@ -377,7 +396,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
                   flexShrink: 0
                 }}
               >
-                <span style={{ fontWeight: 600 }}>{provider === 'gemini' ? 'Gemini' : provider === 'chatgpt' ? 'ChatGPT' : 'DeepSeek'}</span>
+                <span style={{ fontWeight: 600 }}>{provider === 'gemini' ? 'Gemini' : provider === 'chatgpt' ? 'ChatGPT' : provider === 'zai' ? 'Z.ai' : 'DeepSeek'}</span>
               </button>
             </div>)}
             {isRunning ? (

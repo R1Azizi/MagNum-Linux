@@ -1,6 +1,6 @@
 import { Attachment } from '../types';
 
-export type StageProvider = 'deepseek' | 'gemini' | 'chatgpt';
+export type StageProvider = 'deepseek' | 'gemini' | 'chatgpt' | 'zai';
 type SendFn = (action: string, payload?: Record<string, any>) => void;
 
 let sender: SendFn | null = null;

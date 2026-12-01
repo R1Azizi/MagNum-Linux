@@ -21,12 +21,15 @@ import { ModelsSettings } from './ModelsSettings';
 import { ProviderId } from '../shared/ProviderLogo';
 
 interface SettingsViewProps {
+  compact: boolean;
   defaultProvider: ProviderId;
   onDefaultProviderChange: (p: ProviderId) => void;
   geminiThinking?: 'low' | 'medium' | 'high';
   onGeminiThinkingChange?: (level: 'low' | 'medium' | 'high') => void;
   chatgptThink?: boolean;
   onChatgptThinkChange?: (enabled: boolean) => void;
+  zaiThinking?: 'low' | 'high' | 'max';
+  onZaiThinkingChange?: (level: 'low' | 'high' | 'max') => void;
   currentLang: Language;
   onLanguageChange: (lang: Language) => void;
   currentTheme: 'dark' | 'light';
@@ -43,12 +46,15 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  compact,
   defaultProvider,
   onDefaultProviderChange,
   geminiThinking,
   onGeminiThinkingChange,
   chatgptThink = true,
   onChatgptThinkChange,
+  zaiThinking,
+  onZaiThinkingChange,
   currentLang,
   onLanguageChange,
   currentTheme,
@@ -78,6 +84,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       dir={currentLang === 'fa' ? 'rtl' : 'ltr'}
       style={{
       display: 'flex',
+      flexDirection: compact ? 'column' : 'row',
       height: '100%',
       width: '100%',
       background: 'var(--bg-primary)',
@@ -86,9 +93,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }}>
       
       <aside style={{
-        width: '260px',
-        minWidth: '260px',
-        borderInlineEnd: '1px solid var(--border-subtle)',
+        width: compact ? '100%' : '260px',
+        minWidth: compact ? 0 : '260px',
+        maxHeight: compact ? '45vh' : undefined,
+        overflowY: compact ? 'auto' : undefined,
+        flexShrink: 0,
+        borderInlineEnd: compact ? undefined : '1px solid var(--border-subtle)',
+        borderBottom: compact ? '1px solid var(--border-subtle)' : undefined,
         background: 'var(--bg-topbar)',
         display: 'flex',
         flexDirection: 'column',
@@ -324,11 +335,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <main style={{
         flex: 1,
         overflowY: 'auto',
-        padding: '30px 48px',
+        minWidth: 0,
+        padding: compact ? '16px' : '30px 48px',
         display: 'flex',
         flexDirection: 'column',
-        gap: '24px',
-        maxWidth: '850px'
+        gap: compact ? '16px' : '24px',
+        width: '100%',
+        maxWidth: compact ? '100%' : '850px'
       }}>
         
         {activeCategory === 'browser' && (
@@ -625,6 +638,8 @@ TOOL_CALL:<tool_name>\n<json-args>`}</pre>
             onGeminiThinkingChange={(lv) => onGeminiThinkingChange && onGeminiThinkingChange(lv)}
             chatgptThink={chatgptThink !== false}
             onChatgptThinkChange={(en) => onChatgptThinkChange && onChatgptThinkChange(en)}
+            zaiThinking={zaiThinking || 'high'}
+            onZaiThinkingChange={(lv) => onZaiThinkingChange && onZaiThinkingChange(lv)}
           />
         )}
 
