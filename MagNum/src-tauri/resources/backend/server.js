@@ -2159,7 +2159,7 @@ async function executePrompt(data, run) {
   let driver;
   const captureConversation = (url) => {
     if (conversationUrl || !conversationPath(provider, url)) return;
-    if (provider === 'zai' && (!isSendTarget() || url !== driver?.getOwnedConversationUrl())) return;
+    if (provider === 'zai' && (!isSendTarget() || url !== driver?.getConversationCandidate())) return;
     conversationUrl = url;
     const session = sessionStore.loadSession(taskSessionId);
     if (session) {
@@ -2169,7 +2169,7 @@ async function executePrompt(data, run) {
   };
   const isSendTarget = () => page === providerPage(provider) && !page.isClosed() && (conversationUrl
     ? sameConversation(provider, conversationUrl, page.url())
-    : isNewPage(provider, page.url()) || (provider === 'zai' && Boolean(driver?.getOwnedConversationUrl())));
+    : isNewPage(provider, page.url()) || (provider === 'zai' && Boolean(driver?.getConversationCandidate())));
   const assertSendTarget = () => {
     run.signal.throwIfAborted();
     if (isSendTarget()) return;
@@ -2273,6 +2273,7 @@ async function executePrompt(data, run) {
       }
 
       if (event === 'provider_prompt_sent') {
+        if (run.promptSent) return;
         run.promptSent = true;
         captureConversation(payload.url);
         sessionStore.appendMessage(taskSessionId, {
@@ -2486,7 +2487,7 @@ async function executePrompt(data, run) {
   } finally {
     if (run.captchaActive) setDeepSeekVerification(false, page, run);
     if (run.promptSent && !page.isClosed()) {
-      captureConversation(provider === 'zai' ? driver?.getOwnedConversationUrl() : page.url());
+      captureConversation(provider === 'zai' ? await driver?.getChatUrl() : page.url());
     }
     if (run.promptSent && !conversationUrl) accessFailure('missing', unlinkedHistoryDetail);
     if (provider === 'zai' && driver) {

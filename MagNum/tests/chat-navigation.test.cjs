@@ -14,6 +14,7 @@ const { launchStealthContext, releaseProviderContext } = require(path.join(backe
 const { conversationPath } = require(path.join(backend, 'conversation-access'));
 const GeminiDriver = require(path.join(backend, 'gemini-driver'));
 const DeepSeekDriver = require(path.join(backend, 'browser-driver'));
+const ZaiDriver = require(path.join(backend, 'zai-driver'));
 const linux = process.platform === 'linux' && !!process.env.DISPLAY;
 const options = { executablePath: '/usr/bin/chromium', headless: true };
 const launchOptions = { ...options, args: ['--remote-debugging-port=0'] };
@@ -54,14 +55,15 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
         return route.fulfill({ json: { id: fixture.account } });
       }
       if (provider === 'zai' && fixture.firstTurn) {
-        const { id, immediateRoute, decoy } = fixture.firstTurn;
+        const { id, immediateRoute, decoy, wrongUser, transientStop, ignoreFollowUp } = fixture.firstTurn;
         if (target === 'https://chat.z.ai/api/v1/chats/new') {
           const chat = route.request().postDataJSON().chat;
           const [user] = Object.values(chat.history.messages);
           assert.equal(user.role, 'user');
           return route.fulfill({ json: { id: user.content === 'An unrelated question' ? 'unrelated' : id } });
         }
-        if (target === 'https://chat.z.ai/' || target === 'https://chat.z.ai/c/unrelated') {
+        const restoredRoute = target === 'https://chat.z.ai/c/' + id;
+        if (target === 'https://chat.z.ai/' || target === 'https://chat.z.ai/c/unrelated' || restoredRoute) {
           const unrelated = target.endsWith('/unrelated');
           return route.fulfill({ contentType: 'text/html', body: `
             <div id="messages-container">${unrelated ? `
@@ -80,23 +82,52 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
               const stop = document.querySelector('#stop-button');
               const messages = document.querySelector('#messages-container');
               window.showStop = () => { stop.hidden = false; };
-              window.confirmStop = () => { stop.hidden = true; };
-              window.completeTurn = () => {
-                stop.hidden = true;
-                messages.insertAdjacentHTML('beforeend', '<div id="message-actual"><div class="chat-assistant"><pre class="chat-markdown"></pre></div><button class="copy-response-button">Copy</button></div>');
-                messages.querySelector('pre').textContent = JSON.stringify({ action: 'finish', params: { summary: 'Owned first reply' } });
+              let replies = 0;
+              let sends = 0;
+              let pendingReply;
+              const renderPendingReply = () => {
+                if (pendingReply) return pendingReply;
+                pendingReply = document.createElement('div');
+                pendingReply.id = 'message-reply-' + ++replies;
+                pendingReply.innerHTML = '<div class="chat-assistant"><pre class="chat-markdown"></pre></div>';
+                messages.append(pendingReply);
+                return pendingReply;
               };
+              window.completeTurn = (summary = 'Owned first reply') => {
+                stop.hidden = true;
+                const reply = renderPendingReply();
+                reply.querySelector('pre').textContent = JSON.stringify({ action: 'finish', params: { summary } });
+                reply.insertAdjacentHTML('beforeend', '<button class="copy-response-button">Copy</button>');
+                pendingReply = null;
+              };
+              window.confirmStop = () => window.completeTurn('Cancelled partial reply');
+              input.oninput = () => { send.disabled = !input.value; };
               stop.onclick = () => {
-                document.body.dataset.stopClicked = 'yes';
+                document.body.dataset.stopClicks = String(Number(document.body.dataset.stopClicks || 0) + 1);
+                if (${Boolean(transientStop)}) {
+                  stop.hidden = true;
+                  setTimeout(() => {
+                    renderPendingReply().querySelector('pre').textContent = 'Still streaming after Stop';
+                  }, 900);
+                  setTimeout(() => { stop.hidden = false; }, 1900);
+                }
               };
               send.onclick = async () => {
                 if (!input.value) return;
+                document.body.dataset.sendClicks = String(Number(document.body.dataset.sendClicks || 0) + 1);
+                if (window.ignoreSend) return;
+                if (++sends > 1) {
+                  input.value = '';
+                  send.disabled = true;
+                  window.completeTurn('Owned follow-up reply');
+                  return;
+                }
                 const message = { id: 'submitted-user', role: 'user', parentId: null, content: input.value };
                 input.value = '';
                 send.disabled = true;
                 const user = document.createElement('div');
                 user.className = 'user-message';
-                user.id = 'message-' + message.id;
+                user.id = 'message-' + (${Boolean(wrongUser)} ? 'wrong-user' : message.id);
                 user.textContent = message.content;
                 messages.append(user);
                 const create = turn => fetch('/api/v1/chats/new', {
@@ -108,9 +139,19 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
                 if (${Boolean(immediateRoute)}) {
                   history.replaceState(null, '', '/c/' + created.id);
                   window.showStop();
+                  renderPendingReply().querySelector('pre').textContent = 'Streaming reply';
                 }
                 document.body.dataset.created = created.id;
               };
+              if (${restoredRoute}) {
+                sends = 1;
+                window.ignoreSend = ${Boolean(ignoreFollowUp)};
+                messages.insertAdjacentHTML('beforeend', '<div class="user-message" id="message-submitted-user">Say hello</div>');
+                window.completeTurn();
+                if (window.ignoreSend) {
+                  messages.querySelector('.chat-assistant').insertAdjacentHTML('afterbegin', '<div class="not-prose">Thinking</div>');
+                }
+              }
             </script>` });
         }
       }
@@ -401,9 +442,14 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
     assert.fail('Timed out waiting for first-turn Z.ai engine event');
   }
 
-  async function startZaiFirstTurn(requestId, fixtureOptions = {}) {
-    zai.firstTurn = { id: requestId, ...fixtureOptions };
+  async function openZaiFirstTurnFixture(options) {
+    zai.firstTurn = options;
     assert.equal((await navigate(zai, 'new_chat')).status, 'ready');
+    await zai.page.reload();
+  }
+
+  async function startZaiFirstTurn(requestId, fixtureOptions = {}) {
+    await openZaiFirstTurnFixture({ id: requestId, ...fixtureOptions });
     send('set_zai_thinking', { level: 'high' });
     send('send_prompt', { provider: 'zai', sessionId: null, prompt: 'Say hello', requestId });
     const run = await waitForZaiEvent(e => e.event === 'run_started' && e.requestId === requestId);
@@ -452,7 +498,7 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
       && e.sessions.some(session => session.id === e.sessionId && session.messageCount > 0)), false);
     send('stop_task', { runId: owned.runId });
     send('stop_task', { runId: owned.runId });
-    await zai.page.waitForFunction(() => document.body.dataset.stopClicked === 'yes', null, { timeout: 5000 });
+    await zai.page.waitForFunction(() => document.body.dataset.stopClicks === '1', null, { timeout: 5000 });
     await delay(1400); // Keep the provider running beyond the send acknowledgement window.
     assert.equal(events.some(e => e.runId === owned.runId && isTerminal(e)), false);
     await zai.page.evaluate(() => window.confirmStop());
@@ -460,6 +506,7 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
     assert.equal(stopped.event, 'task_stopped');
     assert.equal(await zai.page.getByRole('button', { name: 'Stop' }).isVisible(), false);
     assert.match(stopped.message, /Task stopped by user/);
+    assert.equal(await zai.page.locator('body').getAttribute('data-stop-clicks'), '1');
     assertSingleTerminal(owned);
 
     const unrelated = await startZaiFirstTurn('zai-unrelated-stop');
@@ -469,19 +516,47 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
     const unconfirmed = await terminalFor(unrelated);
     assert.equal(unconfirmed.event, 'task_stopped');
     assert.match(unconfirmed.message, /could not confirm.*Z\.ai/i);
-    assert.equal(await zai.page.locator('body').getAttribute('data-stop-clicked'), null);
+    assert.equal(await zai.page.locator('body').getAttribute('data-stop-clicks'), null);
     assert.equal(await zai.page.getByRole('button', { name: 'Stop' }).isVisible(), true);
     assert.equal(store.loadSession(unconfirmed.sessionId).deepseekUrl, undefined);
     assertSingleTerminal(unrelated);
 
-    const stuck = await startZaiFirstTurn('zai-stuck-stop', { immediateRoute: true });
+    const leftAfterClick = await startZaiFirstTurn('zai-left-after-stop', { immediateRoute: true });
+    send('stop_task', { runId: leftAfterClick.runId });
+    await zai.page.waitForFunction(() => document.body.dataset.stopClicks === '1');
+    await zai.page.goto('https://chat.z.ai/c/unrelated');
+    await zai.page.evaluate(() => window.showStop());
+    const left = await terminalFor(leftAfterClick);
+    assert.match(left.message, /could not confirm.*Z\.ai/i);
+    assert.equal(await zai.page.locator('body').getAttribute('data-stop-clicks'), null);
+    assert.equal(await zai.page.getByRole('button', { name: 'Stop' }).isVisible(), true);
+    assertSingleTerminal(leftAfterClick);
+
+    zai.firstTurn = null;
+  });
+
+  await t.test('Z.ai Stop stays unconfirmed across a transient disappearance', async () => {
+    const stuck = await startZaiFirstTurn('zai-stuck-stop', { immediateRoute: true, transientStop: true });
+    await waitForZaiEvent(e => e.runId === stuck.runId && e.event === 'agent_streaming');
     send('stop_task', { runId: stuck.runId });
+    const stop = zai.page.getByRole('button', { name: 'Stop' });
+    await zai.page.waitForFunction(() => document.body.dataset.stopClicks === '1');
+    assert.equal(await stop.isVisible(), false);
+    assert.equal(await zai.page.locator('#chat-input').isEnabled(), true);
+    send('stop_task', { runId: stuck.runId });
+    await stop.waitFor({ state: 'visible' });
+    assert.equal(await zai.page.locator('.chat-assistant').textContent(), 'Still streaming after Stop');
+    assert.equal(events.some(e => e.runId === stuck.runId && isTerminal(e)), false);
     const stillRunning = await terminalFor(stuck);
     assert.equal(stillRunning.event, 'task_stopped');
     assert.match(stillRunning.message, /could not confirm.*Z\.ai/i);
-    assert.ok(events.some(e => e.runId === stuck.runId && e.event === 'error' && e.message === stillRunning.message));
+    const errors = events.filter(e => e.runId === stuck.runId && e.event === 'error');
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].sessionId, stillRunning.sessionId);
+    assert.equal(errors[0].requestId, stuck.requestId);
+    assert.equal(errors[0].message, stillRunning.message);
     assert.equal(store.listRuns(stillRunning.sessionId, 'zai', 0).runs[0].outcome, 'interrupted');
-    assert.equal(await zai.page.locator('body').getAttribute('data-stop-clicked'), 'yes');
+    assert.equal(await zai.page.locator('body').getAttribute('data-stop-clicks'), '1');
     assert.equal(await zai.page.getByRole('button', { name: 'Stop' }).isVisible(), true);
     await zai.page.evaluate(() => window.completeTurn());
     assert.equal((await navigate(zai, 'new_chat')).status, 'ready');
@@ -490,7 +565,101 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
     assertSingleTerminal(stuck);
   });
 
+  await t.test('Z.ai requires the matching first-user ID even on the create response route', async () => {
+    try {
+      const wrong = await startZaiFirstTurn('zai-wrong-user', { immediateRoute: true, wrongUser: true });
+      assert.equal(zai.page.url(), 'https://chat.z.ai/c/zai-wrong-user');
+      assert.equal(await zai.page.locator('.user-message').getAttribute('id'), 'message-wrong-user');
+      await zai.page.evaluate(() => window.completeTurn('Reply belonging to the wrong user ID'));
+      const stopped = await terminalFor(wrong);
+      assert.equal(stopped.event, 'task_stopped');
+      assert.equal(store.loadSession(stopped.sessionId).deepseekUrl, undefined);
+      assert.equal(stopped.promptSent, false);
+      assert.deepEqual(store.loadSession(stopped.sessionId).messages, []);
+      assert.equal(events.some(e => e.runId === wrong.runId && e.event === 'agent_streaming'), false);
+      assertSingleTerminal(wrong);
 
+      const wrongStop = await startZaiFirstTurn('zai-wrong-user-stop', { wrongUser: true });
+      await waitForZaiEvent(e => e.runId === wrongStop.runId && e.event === 'sessions_list'
+        && e.sessions.some(session => session.id === e.sessionId && session.messageCount === 1));
+      await zai.page.evaluate(() => {
+        history.replaceState(null, '', '/c/zai-wrong-user-stop');
+        window.showStop();
+      });
+      send('stop_task', { runId: wrongStop.runId });
+      const unconfirmed = await terminalFor(wrongStop);
+      assert.match(unconfirmed.message, /could not confirm.*Z\.ai/i);
+      assert.equal(await zai.page.locator('body').getAttribute('data-stop-clicks'), null);
+      assert.equal(await zai.page.getByRole('button', { name: 'Stop' }).isVisible(), true);
+      assert.equal(store.loadSession(unconfirmed.sessionId).deepseekUrl, undefined);
+      assert.deepEqual(store.loadSession(unconfirmed.sessionId).messages.map(message => message.text), ['Say hello']);
+      assertSingleTerminal(wrongStop);
+    } finally { zai.firstTurn = null; }
+  });
+
+  await t.test('Z.ai scopes follow-up acknowledgement to each submission on a reused driver', async () => {
+    const driver = new ZaiDriver(zai.page);
+    const prompt = 'Repeat this prompt';
+    try {
+      await openZaiFirstTurnFixture({ id: 'direct-follow-up', immediateRoute: true });
+      await driver.sendMessage(prompt);
+      assert.equal(await zai.page.locator('body').getAttribute('data-created'), 'direct-follow-up');
+      await zai.page.evaluate(() => window.completeTurn());
+      assert.match(await driver.waitForCompletion(), /Owned first reply/);
+      await zai.page.evaluate(() => { window.ignoreSend = true; });
+      await assert.rejects(driver.sendMessage(prompt), /Could not send message/);
+      assert.equal(await zai.page.locator('#chat-input').inputValue(), prompt);
+      const streamed = [];
+      await assert.rejects(driver.waitForCompletion(progress => streamed.push(progress)), /Could not send message/);
+      assert.deepEqual(streamed, []);
+      assert.equal(await zai.page.locator('.chat-assistant').count(), 1);
+      const previousClicks = Number(await zai.page.locator('body').getAttribute('data-send-clicks'));
+      await zai.page.evaluate(() => { window.ignoreSend = false; });
+      await driver.sendMessage(prompt);
+      assert.match(await driver.waitForCompletion(), /Owned follow-up reply/);
+      assert.equal(await zai.page.locator('.chat-assistant').count(), 2);
+      assert.equal(Number(await zai.page.locator('body').getAttribute('data-send-clicks')), previousClicks + 1);
+    } finally {
+      driver.dispose();
+      zai.firstTurn = null;
+    }
+  });
+
+  await t.test('Z.ai server rejects an ignored follow-up without writing old or duplicate history', async () => {
+    const first = await startZaiFirstTurn('zai-server-follow-up', { immediateRoute: true });
+    try {
+      await zai.page.evaluate(() => window.completeTurn());
+      const finished = await terminalFor(first);
+      assert.equal(finished.event, 'task_finished');
+      const sessionId = finished.sessionId;
+      const previous = store.loadSession(sessionId).messages;
+      zai.firstTurn.ignoreFollowUp = true;
+      const followUp = requestId => send('send_prompt', { provider: 'zai', sessionId, prompt: 'Say hello', requestId });
+      followUp('zai-ignored-follow-up');
+      const ignoredRun = await waitForZaiEvent(e => e.event === 'run_started' && e.requestId === 'zai-ignored-follow-up');
+      const ignored = await waitForZaiEvent(e => e.runId === ignoredRun.runId && (isTerminal(e) ||
+        (e.event === 'sessions_list' && e.sessions.some(session => session.id === sessionId && session.messageCount > previous.length))));
+      assert.deepEqual(store.loadSession(sessionId).messages, previous);
+      assert.equal(ignored.event, 'task_stopped');
+      assert.equal(ignored.promptSent, false);
+      assert.match(ignored.message, /Could not send message/);
+      assert.match(await zai.page.locator('#chat-input').inputValue(), /Say hello/);
+      assert.equal(events.some(e => e.runId === ignored.runId && e.event === 'agent_streaming'), false);
+      assertSingleTerminal(ignored);
+
+      assert.ok(Number(await zai.page.locator('body').getAttribute('data-send-clicks')) > 0);
+      zai.firstTurn.ignoreFollowUp = false;
+      followUp('zai-accepted-follow-up');
+      const accepted = await waitForZaiEvent(e => isTerminal(e) && e.requestId === 'zai-accepted-follow-up');
+      assert.equal(accepted.event, 'task_finished');
+      assert.equal(accepted.promptSent, true);
+      assert.equal(await zai.page.locator('body').getAttribute('data-send-clicks'), '1');
+      const messages = store.loadSession(sessionId).messages;
+      assert.deepEqual(messages.slice(0, previous.length), previous);
+      assert.deepEqual(messages.slice(previous.length).map(message => message.text), ['Say hello', 'Owned follow-up reply']);
+      assertSingleTerminal(accepted);
+    } finally { zai.firstTurn = null; }
+  });
 });
 
 test('DeepSeek waits for verification on the first submit before confirming the send', { skip: !linux }, async t => {

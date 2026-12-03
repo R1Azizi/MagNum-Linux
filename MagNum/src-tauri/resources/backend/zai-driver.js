@@ -112,6 +112,7 @@ class ZaiDriver {
     this.conversationUrl = null;
     this.firstSubmission = null;
     this.submissionActive = false;
+    this.submissionAcknowledged = false;
     this.stopResult = null;
     this.lang = 'en';
     this._onCaptcha = null;
@@ -132,22 +133,28 @@ class ZaiDriver {
   async stopOwnedGeneration() {
     if (!this.submissionActive) return true;
     const deadline = Date.now() + STOP_CONFIRM_MS;
-    let clickedInDocument = null;
+    let clicked = null;
     while (Date.now() < deadline && !this.page.isClosed()) {
-      const ownedUrl = this.getOwnedConversationUrl();
-      if (ownedUrl && (!this.isSendTarget || this.isSendTarget())) {
+      const candidate = this.getConversationCandidate();
+      if (candidate && (!this.isSendTarget || this.isSendTarget())) {
         const state = await this.extractLiveState({
-          targetUrl: ownedUrl,
+          targetUrl: candidate,
           firstUserId: this.firstSubmission?.messageId,
-          clickStop: clickedInDocument === null
+          clickStop: !clicked && !this._baseline?.stopVisible,
+          requireSubmittedComposer: !this.firstSubmission?.messageId && !this.submissionAcknowledged
         });
-        if (state && clickedInDocument !== null) {
-          if (state.documentStartedAt !== clickedInDocument) return false;
-          if (state.composerReady && !state.captcha && !state.needsLogin && !state.stopVisible && !state.thinkingVisible) return true;
+        if (state && clicked) {
+          if (state.documentStartedAt !== clicked.documentStartedAt) return false;
+          // The controls can disappear during rendering. Require a newly
+          // finalized assistant turn from the generation we clicked.
+          const replyAtClick = this.isNewReply(clicked) && clicked.lastTurnId;
+          const finalized = state.lastTurnId && this.isNewReply(state) && state.finishedMarker
+            && (!replyAtClick || (state.lastTurnId === replyAtClick && !clicked.finishedMarker));
+          if (finalized && !state.captcha && !state.needsLogin && !state.stopVisible && !state.thinkingVisible) return true;
         }
-        if (state?.stopClicked) clickedInDocument = state.documentStartedAt;
-      } else if (this.conversationUrl || this.firstSubmission?.url) {
-        if (!isNewPage('zai', this.page.url())) return false;
+        if (state?.stopClicked) clicked = state;
+      } else if (clicked || ((this.conversationUrl || this.firstSubmission?.url) && !isNewPage('zai', this.page.url()))) {
+        return false;
       }
       await this.page.waitForTimeout(100);
     }
@@ -178,7 +185,7 @@ class ZaiDriver {
       if (response.request() !== submission.request || !response.ok()) return;
       const result = await response.json().catch(() => null);
       const id = result?.id;
-      if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) return;
+      if (submission !== this.firstSubmission || typeof id !== 'string' || !/^[\w-]+$/.test(id)) return;
       submission.url = new URL('/c/' + id, ZAI_URL).href;
       this.dispose();
     };
@@ -195,15 +202,15 @@ class ZaiDriver {
     this.stopObservingSubmission = null;
   }
 
-  getOwnedConversationUrl() {
+  getConversationCandidate() {
     const url = this.conversationUrl || this.firstSubmission?.url;
     return url && !this.page.isClosed() && sameConversation('zai', url, this.page.url()) ? url : null;
   }
 
   readSubmissionState() {
-    const ownedUrl = this.getOwnedConversationUrl();
-    if (ownedUrl && (!this.isSendTarget || this.isSendTarget())) {
-      return this.extractLiveState({ targetUrl: ownedUrl, firstUserId: this.firstSubmission?.messageId });
+    const candidate = this.getConversationCandidate();
+    if (candidate && (!this.isSendTarget || this.isSendTarget())) {
+      return this.extractLiveState({ targetUrl: candidate, firstUserId: this.firstSubmission?.messageId });
     }
     if (!this.conversationUrl && isNewPage('zai', this.page.url()) && (!this.isSendTarget || this.isSendTarget())) {
       return this.extractLiveState({ targetUrl: ZAI_URL, includeReply: false });
@@ -813,6 +820,10 @@ try {
     if (options.lang) this.lang = options.lang === 'fa' ? 'fa' : 'en';
     if (!this.page || this.page.isClosed()) throw new Error(this.t('closed'));
     this.assertSendTarget?.();
+    if (this.isAborted) throw new Error(this.t('cancelled'));
+    this.submissionAcknowledged = false;
+    this.submissionActive = false;
+    this._baseline = null;
 
     const waitForVerification = async () => {
       const onCaptcha = options.onCaptcha || this._onCaptcha;
@@ -837,10 +848,13 @@ try {
 
     this.assertSendTarget?.();
     const pre = await this.readSubmissionState();
+    if (!pre) throw this.chatChanged();
+    const creating = !this.conversationUrl && !this.firstSubmission?.url;
     this._baseline = {
-      ids: (pre && pre.turnIds) || [],
-      lastText: (pre && pre.bodyText) || '',
-      count: (pre && pre.turnCount) || 0
+      ids: new Set(pre.turnIds),
+      lastText: pre.bodyText,
+      count: pre.turnCount,
+      stopVisible: pre.stopVisible
     };
 
     const input = await this.findInputElement();
@@ -864,8 +878,10 @@ try {
         error.code = 'ZAI_LOGIN_REQUIRED';
         throw error;
       }
-      const created = this.firstSubmission && !this.conversationUrl && this.getOwnedConversationUrl();
-      return Boolean(created || state?.stopVisible || state?.thinkingVisible || state?.composerSubmitted);
+      if (!state) return false;
+      const created = creating && sameConversation('zai', state.url, this.getConversationCandidate());
+      this.submissionAcknowledged = Boolean(created || state.composerSubmitted);
+      return this.submissionAcknowledged;
     };
     const beforeSubmit = () => {
       this.assertSendTarget?.();
@@ -894,18 +910,21 @@ try {
         await this.page.waitForTimeout(100);
         if (await sentAfterClick()) return true;
         if (this.isAborted) throw new Error(this.t('cancelled'));
-      } while (Date.now() < deadline && (this.firstSubmission?.request || (this.isSendTarget && !this.isSendTarget())));
+      } while (Date.now() < deadline && ((creating && this.firstSubmission?.request) || (this.isSendTarget && !this.isSendTarget())));
       if (this.isSendTarget && !this.isSendTarget()) throw this.chatChanged();
-      if (this.firstSubmission?.request) break;
+      if (creating && this.firstSubmission?.request) {
+        if (this.getConversationCandidate()) throw this.chatChanged();
+        break;
+      }
     }
 
     throw new Error(this.t('sendFailed'));
   }
 
-  async extractLiveState({ targetUrl = null, includeReply = true, firstUserId = null, clickStop = false } = {}) {
+  async extractLiveState({ targetUrl = null, includeReply = true, firstUserId = null, clickStop = false, requireSubmittedComposer = false } = {}) {
     if (!this.page || this.page.isClosed()) return null;
     try {
-      return await this.page.evaluate(({ compSel, sendSel, targetUrl, includeReply, firstUserId, clickStop }) => {
+      return await this.page.evaluate(({ compSel, sendSel, targetUrl, includeReply, firstUserId, clickStop, requireSubmittedComposer }) => {
         if (targetUrl) {
           const expected = new URL(targetUrl);
           if (location.origin !== expected.origin ||
@@ -1070,7 +1089,8 @@ try {
 
         // Scope and click in the same browser task so a navigation cannot
         // retarget the action between validating the URL and dispatching it.
-        const stopClicked = Boolean(clickStop && stopButton && !stopButton.disabled && !needsLogin && !captcha);
+        const stopClicked = Boolean(clickStop && stopButton && !stopButton.disabled && !needsLogin && !captcha
+          && (!requireSubmittedComposer || composerSubmitted));
         if (stopClicked) stopButton.click();
         return {
           bodyText,
@@ -1090,7 +1110,7 @@ try {
           composerSubmitted,
           url
         };
-      }, { compSel: COMPOSER_SEL, sendSel: SEND_SEL, targetUrl, includeReply, firstUserId, clickStop });
+      }, { compSel: COMPOSER_SEL, sendSel: SEND_SEL, targetUrl, includeReply, firstUserId, clickStop, requireSubmittedComposer });
     } catch {
       return null;
     }
@@ -1138,9 +1158,16 @@ try {
     await this.page.waitForTimeout(800);
   }
 
+  isNewReply(state) {
+    const baseline = this._baseline;
+    if (!baseline) return false;
+    if (state.lastTurnId) return !baseline.ids.has(state.lastTurnId);
+    return state.turnCount > baseline.count || Boolean(state.bodyText && state.bodyText !== baseline.lastText);
+  }
+
   async waitForCompletion(onProgress, onStatus = null, onRetry = null, onCaptcha = null) {
-    const baseline = this._baseline || { ids: [], lastText: '', count: 0 };
-    const baseIds = new Set(baseline.ids || []);
+    if (this.isAborted) throw new Error(this.t('cancelled'));
+    if (!this.submissionAcknowledged || !this.submissionActive) throw new Error(this.t('sendFailed'));
     let lastLen = -1;
     let stable = 0;
     let loops = 0;
@@ -1192,7 +1219,7 @@ try {
           const e = new Error('ZAI_RATE_LIMIT'); e.code = 'ZAI_RATE_LIMIT'; throw e;
         }
 
-        if (!sameConversation('zai', state.url, this.getOwnedConversationUrl())) {
+        if (!sameConversation('zai', state.url, this.getConversationCandidate())) {
           if (loops > 150) throw this.chatChanged();
           continue;
         }
@@ -1200,13 +1227,7 @@ try {
         const running = state.stopVisible || state.thinkingVisible;
         if (running) sawRunning = true;
 
-        let isNewTurn = false;
-        if (state.lastTurnId) {
-          isNewTurn = !baseIds.has(state.lastTurnId);
-        } else {
-          isNewTurn = state.turnCount > (baseline.count || 0) ||
-            (!!state.bodyText && state.bodyText !== (baseline.lastText || ''));
-        }
+        const isNewTurn = this.isNewReply(state);
         if (isNewTurn && (state.bodyText || '').length > 0) sawNewTurn = true;
 
         if (running) {
@@ -1235,7 +1256,7 @@ try {
           continue;
         }
 
-        const text = state.bodyText || '';
+        const text = isNewTurn ? state.bodyText || '' : '';
         if (text.length > 5) {
           emptyNew = 0;
           if (text.length === lastLen) stable++;
@@ -1253,11 +1274,11 @@ try {
             const verify = await this.readSubmissionState();
             if (this.isAborted) throw new Error(this.t('cancelled'));
             if (
-              verify && sameConversation('zai', verify.url, this.getOwnedConversationUrl()) &&
+              verify && sameConversation('zai', verify.url, this.getConversationCandidate()) &&
               !verify.stopVisible &&
               !verify.thinkingVisible &&
               (verify.bodyText || '') === text &&
-              (!verify.lastTurnId || !baseIds.has(verify.lastTurnId))
+              this.isNewReply(verify)
             ) {
               this.completeSubmission();
               console.log('✅ Z.ai response finished and verified.');
@@ -1286,13 +1307,16 @@ try {
         }
       }
     } finally {
-      this._baseline = null;
+      if (!this.isAborted) {
+        this.submissionAcknowledged = false;
+        this._baseline = null;
+      }
     }
   }
 
   completeSubmission() {
     this.submissionActive = false;
-    if (this.firstSubmission) this.firstSubmission.messageId = null;
+    this.submissionAcknowledged = false;
   }
 
   async startNewChat() {
@@ -1307,7 +1331,7 @@ try {
       }, COMPOSER_SEL).catch(() => false);
 
       if (alreadyClean) {
-        this._baseline = null;
+        this.resetChat();
         return true;
       }
 
@@ -1321,7 +1345,7 @@ try {
               document.querySelectorAll('#messages-container .chat-assistant, #messages-container .user-message').length === 0;
           }).catch(() => false);
           if (cleared) {
-            this._baseline = null;
+            this.resetChat();
             return true;
           }
         }
@@ -1329,7 +1353,7 @@ try {
 
       await this.page.goto(ZAI_NEW_CHAT, { waitUntil: 'domcontentloaded', timeout: 25000 });
       await this.page.waitForTimeout(1000);
-      this._baseline = null;
+      this.resetChat();
       return true;
     } catch (e) {
       console.warn('Z.ai startNewChat warning:', e.message);
@@ -1337,8 +1361,19 @@ try {
     }
   }
 
+  resetChat() {
+    this.dispose();
+    this.completeSubmission();
+    this._baseline = null;
+    this.conversationUrl = null;
+    this.firstSubmission = null;
+  }
+
   async getChatUrl() {
-    return this.getOwnedConversationUrl();
+    const candidate = this.getConversationCandidate();
+    if (!candidate) return null;
+    const state = await this.readSubmissionState();
+    return sameConversation('zai', state?.url, candidate) ? candidate : null;
   }
 
   checkConversation(targetUrl, diagnose) {
