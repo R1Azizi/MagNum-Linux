@@ -891,8 +891,8 @@ test('Android settings preserve missing and saved command approval preferences',
     await ui.locator('.dropdown-item').getByText('Settings & Filters', { exact: true }).click();
     const settings = ui.getByRole('dialog', { name: 'Settings & Filters' });
     await settings.locator('aside').getByText('Agents', { exact: true }).click();
-    const autoRun = settings.getByText('Auto-Run Commands', { exact: true }).locator('../..').getByRole('checkbox');
-    assert.equal(await autoRun.isChecked(), expected === '0');
+    const autoRun = settings.getByRole('switch', { name: 'Auto-Run Commands' });
+    assert.equal(await autoRun.getAttribute('aria-checked'), String(expected === '0'));
     assert.equal(await ui.evaluate(() => localStorage.getItem('magnum_cmdapproval')), expected);
     await settings.locator('aside').getByText('Models', { exact: true }).click();
     await settings.getByText('DeepSeek', { exact: true }).first().waitFor();
@@ -900,5 +900,49 @@ test('Android settings preserve missing and saved command approval preferences',
     await ui.keyboard.press('Escape');
     await settings.waitFor({ state: 'hidden' });
     assert.equal(await view.evaluate(el => document.activeElement === el), true);
+  }
+});
+
+test('desktop updater calls the native Windows flow and bypasses Linux and Android', async t => {
+  for (const [platform, userAgent] of [
+    ['Windows', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0'],
+    ['Linux', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0'],
+    ['Android', androidUA]
+  ]) {
+    await t.test(platform, async child => {
+      const ui = await openUI(child, { userAgent, reducedMotion: 'reduce' }, () => {
+        window.isTauri = true;
+        window.updaterCalls = [];
+        window.__TAURI_INTERNALS__ = {
+          transformCallback: () => 1,
+          invoke: async (command, args) => {
+            if (command.includes('updater') || command === 'plugin:app|version' || command === 'plugin:process|restart') {
+              window.updaterCalls.push([command, args?.rid ?? null]);
+            }
+            if (command === 'plugin:app|version') return '0.2.3';
+            if (command === 'plugin:updater|check') {
+              return { rid: 42, currentVersion: '0.2.3', version: '0.2.4', body: 'Fixture release notes' };
+            }
+            return null;
+          }
+        };
+      });
+      if (!ui) return;
+      if (platform !== 'Windows') {
+        await ui.locator('main').waitFor();
+        assert.deepEqual(await ui.evaluate(() => window.updaterCalls), []);
+        return;
+      }
+      const gate = ui.getByRole('region', { name: 'MagNum Update' });
+      await gate.getByText('Fixture release notes').waitFor();
+      await gate.getByRole('button', { name: 'بروزرسانی' }).click();
+      await ui.waitForFunction(() => window.updaterCalls.some(([command]) => command === 'plugin:process|restart'));
+      assert.deepEqual(await ui.evaluate(() => window.updaterCalls), [
+        ['plugin:app|version', null],
+        ['plugin:updater|check', null],
+        ['plugin:updater|download_and_install', 42],
+        ['plugin:process|restart', null]
+      ]);
+    });
   }
 });

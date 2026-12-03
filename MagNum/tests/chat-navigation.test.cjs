@@ -159,7 +159,8 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
         status: target === url ? fixture.response : 200,
         contentType: 'text/html',
         body: fixture.response === 403 && target === url ? 'You do not have permission to access this chat' : `
-          <div class="ds-message" data-message-author-role="user"><ms-chat-turn>Original history</ms-chat-turn></div>
+          ${provider !== 'chatgpt' || conversationPath(provider, target)
+            ? '<div class="ds-message" data-message-author-role="user"><ms-chat-turn>Original history</ms-chat-turn></div>' : ''}
           ${provider === 'zai' ? `
             <div id="messages-container"><div class="user-message">Existing Z.ai turn</div></div>
             <button class="modelSelectorButton">GLM-5.3-Flash High</button>
@@ -379,6 +380,21 @@ test('Linux engine attaches to open provider profiles and preserves inaccessible
       assert.equal(events.some(e => e.event === 'command_result' && e.runId === proposal.runId), false);
     } finally { reconnected.terminate(); }
     assert.equal(store.loadSession(zai.id).deepseekUrl, zai.url);
+
+    send('stage_attachments', { provider: 'zai', attachments: [{
+      id: 'before-reset', name: 'before-reset.txt', type: 'text/plain', base64: 'Zml4dHVyZQ=='
+    }] });
+    await waitForEvent(e => e.event === 'terminal_log' && e.line.includes('Pre-uploaded to zai: before-reset.txt'));
+    const staging = path.join(dir, 'attachments', '_staged', 'zai');
+    const staged = await fs.readdir(staging);
+    assert.equal(staged.length, 1);
+    assert.equal(await zai.page.locator('#attached').textContent(), staged[0]);
+    const reset = await navigate(zai, 'new_chat');
+    const resetIndex = events.findIndex(e => e.event === 'chat_reset' && e.navigationId === reset.navigationId);
+    assert.ok(resetIndex >= 0 && resetIndex < events.indexOf(reset));
+    assert.equal(reset.status, 'ready');
+    assert.equal((await fs.readdir(staging)).length, 0);
+    assert.equal((await navigate(zai)).status, 'ready');
   });
   await t.test('built chat UI gates Send and restores the selected provider', async uiTest => {
     const dist = path.resolve(__dirname, '../dist');

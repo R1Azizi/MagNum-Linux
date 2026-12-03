@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import { Language, translations } from '../../i18n/translations';
+import { useAnimatedMount } from '../../hooks/useAnimatedMount';
 
 interface FilterModalProps {
   isOpen: boolean;
@@ -17,10 +19,25 @@ export const FilterModal: React.FC<FilterModalProps> = ({
   lang = 'en'
 }) => {
   const [newInput, setNewInput] = useState('');
+  const { mounted, visible } = useAnimatedMount(isOpen, 190);
+  const inputRef = useRef<HTMLInputElement>(null);
   const t = translations[lang];
   const isFa = lang === 'fa';
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const timer = setTimeout(() => inputRef.current?.focus(), 40);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [isOpen, onClose]);
+
+  if (!mounted) return null;
 
   const handleAdd = () => {
     if (newInput.trim() && !ignoredPatterns.includes(newInput.trim())) {
@@ -34,26 +51,35 @@ export const FilterModal: React.FC<FilterModalProps> = ({
   };
 
   return (
-    <div style={{
-      position: 'fixed',
-      top: 0,
-      left: 0,
-      width: '100vw',
-      height: '100vh',
-      background: 'rgba(0, 0, 0, 0.75)',
-      backdropFilter: 'blur(8px)',
-      zIndex: 99999,
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center'
-    }}>
+    <div
+      onMouseDown={() => { if (isOpen) onClose(); }}
+      className="mg-modal-backdrop"
+      data-state={visible ? 'open' : 'closed'}
+      style={{
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        width: '100vw',
+        height: '100vh',
+        background: 'rgba(0, 0, 0, 0.72)',
+        backdropFilter: 'blur(8px)',
+        zIndex: 99999,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center'
+      }}
+    >
       <div
         dir={isFa ? 'rtl' : 'ltr'}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="mg-modal-card"
         style={{
           width: '420px',
+          maxWidth: '92vw',
           background: 'var(--bg-popover)',
           border: '1px solid var(--border-subtle)',
-          borderRadius: '12px',
+          borderRadius: '14px',
+          boxShadow: '0 24px 60px var(--shadow-heavy)',
           padding: '16px',
           display: 'flex',
           flexDirection: 'column',
@@ -62,28 +88,65 @@ export const FilterModal: React.FC<FilterModalProps> = ({
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>{t.filterTitle}</span>
-          <button onClick={onClose} style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', cursor: 'pointer' }}>✕</button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="mg-icon-btn"
+            style={{ color: 'var(--text-dim)', padding: 4 }}
+            title={t.closeEscTip}
+          >
+            <X size={14} />
+          </button>
         </div>
 
         <div style={{ display: 'flex', gap: '6px' }}>
           <input
+            ref={inputRef}
             type="text"
             dir="auto"
             value={newInput}
             onChange={(e) => setNewInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') handleAdd(); }}
             placeholder={t.filterPlaceholder}
-            style={{ flex: 1, background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', padding: '6px 10px', borderRadius: '6px', color: 'var(--text-main)', fontSize: '12px' }}
+            className="mg-search-box"
+            style={{ flex: 1, background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', padding: '6px 10px', borderRadius: '7px', color: 'var(--text-main)', fontSize: '12px', outline: 'none' }}
           />
-          <button onClick={handleAdd} style={{ background: 'var(--accent-green)', border: 'none', color: 'var(--on-accent)', padding: '0 12px', borderRadius: '6px', fontWeight: 600, fontSize: '12px', cursor: 'pointer' }}>
+          <button
+            type="button"
+            onClick={handleAdd}
+            className="mg-btn-primary"
+            style={{ background: 'var(--accent-green)', border: 'none', color: 'var(--on-accent)', padding: '0 14px', borderRadius: '7px', fontWeight: 700, fontSize: '12px', cursor: 'pointer' }}
+          >
             {t.addBtn}
           </button>
         </div>
 
         <div style={{ maxHeight: '140px', overflowY: 'auto', display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
           {ignoredPatterns.map(p => (
-            <div key={p} style={{ background: 'rgba(255,255,255,0.06)', padding: '3px 8px', borderRadius: '4px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div
+              key={p}
+              className="mg-chip-in"
+              style={{
+                background: 'var(--bg-card)',
+                border: '1px solid var(--border-subtle)',
+                padding: '4px 8px',
+                borderRadius: '7px',
+                fontSize: '11px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}
+            >
               <span>{p}</span>
-              <span onClick={() => handleRemove(p)} style={{ cursor: 'pointer', color: 'var(--diff-del-text)' }}>✕</span>
+              <button
+                type="button"
+                onClick={() => handleRemove(p)}
+                className="mg-icon-btn"
+                style={{ color: 'var(--diff-del-text)', padding: 1 }}
+                title={t.removeBtn}
+              >
+                <X size={11} />
+              </button>
             </div>
           ))}
         </div>

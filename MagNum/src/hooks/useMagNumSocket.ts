@@ -449,7 +449,10 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
           case 'chat_reset':
             currentSessionIdRef.current = null;
             if (data.provider) localStorage.removeItem('magnum_last_chat_' + data.provider);
-            if (!desktopProtocol.current) setAccess({ status: 'ready', detail: '' });
+            // The desktop engine sends reset before the provider is ready.
+            // session_access for this navigation is what enables Send.
+            if (desktopProtocol.current) setAccess({ status: 'checking', detail: '' });
+            else setAccess({ status: 'ready', detail: '' });
             setMessages([]);
             setStreamingState(null);
             if (!activeRun.current) setIsRunning(false);

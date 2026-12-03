@@ -4,6 +4,7 @@ import {
   Home, FileText, Download, Monitor, FolderOpen
 } from 'lucide-react';
 import { Language, translations } from '../../i18n/translations';
+import { useAnimatedMount } from '../../hooks/useAnimatedMount';
 
 interface DirEntry { name: string; path: string; isDrive?: boolean; }
 interface DirListing {
@@ -36,6 +37,7 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
   const [listing, setListing] = useState<DirListing | null>(null);
   const [loading, setLoading] = useState(false);
   const [pathInput, setPathInput] = useState('');
+  const { mounted, visible } = useAnimatedMount(open, 200);
   const t = translations[lang];
   const isFa = lang === 'fa';
 
@@ -69,7 +71,7 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const atRoots = !listing?.path;
   const canOpen = Boolean(listing?.path && !listing?.error);
@@ -77,14 +79,18 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
   const shortcuts = listing?.shortcuts || [];
 
   const btn: React.CSSProperties = {
-    background: 'transparent', border: '1px solid var(--border-subtle)', color: 'var(--text-muted)',
-    borderRadius: 7, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
-    padding: 5, flexShrink: 0
+    border: '1px solid var(--border-subtle)',
+    color: 'var(--text-muted)',
+    borderRadius: 7,
+    padding: 5,
+    flexShrink: 0
   };
 
   return (
     <div
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onMouseDown={(e) => { if (e.target === e.currentTarget && open) onClose(); }}
+      className="mg-modal-backdrop"
+      data-state={visible ? 'open' : 'closed'}
       style={{
         position: 'fixed', inset: 0, zIndex: 100000,
         background: 'rgba(0,0,0,0.65)', backdropFilter: 'blur(8px)',
@@ -93,6 +99,7 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
     >
       <div
         dir={isFa ? 'rtl' : 'ltr'}
+        className="mg-modal-card"
         style={{
           width: 560, maxWidth: '94vw', maxHeight: '86vh',
           background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)',
@@ -113,11 +120,11 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
             <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-main)' }}>{t.folderPickerTitle}</div>
             <div style={{ fontSize: 10.5, color: 'var(--text-dim)' }}>{t.folderPickerSubtitle}</div>
           </div>
-          <button onClick={onClose} style={{ ...btn, border: 'none' }} title={t.closeEscTip}><X size={15} /></button>
+          <button onClick={onClose} className="mg-icon-btn" style={{ color: 'var(--text-dim)', padding: 5 }} title={t.closeEscTip}><X size={15} /></button>
         </div>
 
         {notice && (
-          <div dir="auto" style={{
+          <div dir="auto" className="mg-card-in" style={{
             margin: '10px 16px 0', padding: '8px 12px', borderRadius: 8, flexShrink: 0,
             background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.35)',
             color: 'var(--warn-text)', fontSize: 11.5, lineHeight: 1.7,
@@ -134,11 +141,12 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
             onClick={() => navigate(listing?.parent ?? '')}
             disabled={loading}
             title={atRoots ? t.thisPcDrivesTip : t.upOneLevelTip}
+            className="mg-icon-btn"
             style={{ ...btn, opacity: loading ? 0.5 : 1 }}
           >
             <ArrowUp size={14} />
           </button>
-          <button onClick={() => navigate('')} disabled={loading} title={t.thisPcDrivesTip} style={{ ...btn, opacity: loading ? 0.5 : 1 }}>
+          <button onClick={() => navigate('')} disabled={loading} title={t.thisPcDrivesTip} className="mg-icon-btn" style={{ ...btn, opacity: loading ? 0.5 : 1 }}>
             <HardDrive size={14} />
           </button>
           <input
@@ -147,7 +155,7 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
             onKeyDown={(e) => { if (e.key === 'Enter' && pathInput.trim()) navigate(pathInput.trim()); }}
             placeholder={t.typePathPlaceholder}
             dir="ltr"
-            className="code-font"
+            className="code-font mg-search-box"
             style={{
               flex: 1, minWidth: 0, background: 'var(--bg-card)', border: '1px solid var(--border-subtle)',
               borderRadius: 7, color: 'var(--text-main)', fontSize: 11.5, padding: '6px 10px', outline: 'none'
@@ -162,12 +170,11 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
               <button
                 key={s.path}
                 onClick={() => navigate(s.path)}
-                className="hover-bright"
+                className="prompt-chip"
                 style={{
                   display: 'flex', alignItems: 'center', gap: 5,
-                  background: 'var(--bg-card)', border: '1px solid var(--border-subtle)',
-                  color: 'var(--text-muted)', borderRadius: 999, padding: '3px 10px',
-                  fontSize: 10.5, fontWeight: 600, cursor: 'pointer'
+                  borderRadius: 999, padding: '3px 10px',
+                  fontSize: 10.5, fontWeight: 600
                 }}
               >
                 {SHORTCUT_ICONS[s.name] || <Folder size={12} />}
@@ -180,12 +187,12 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
         {/* Listing */}
         <div style={{ flex: 1, minHeight: 180, overflowY: 'auto', margin: '0 16px', border: '1px solid var(--border-subtle)', borderRadius: 10, background: 'var(--bg-card)', position: 'relative' }}>
           {loading && (
-            <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-card)', zIndex: 2 }}>
+            <div className="mg-tab-pane-fade" style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-card)', zIndex: 2 }}>
               <Loader2 size={20} color="var(--accent-green)" style={{ animation: 'magnumSpin 1s linear infinite' }} />
             </div>
           )}
           {listing?.error && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 14px', color: 'var(--diff-del-text)', fontSize: 12 }}>
+            <div className="mg-card-in" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 14px', color: 'var(--diff-del-text)', fontSize: 12 }}>
               <AlertCircle size={14} style={{ flexShrink: 0 }} />
               <span className="code-font" dir="ltr" style={{ wordBreak: 'break-all' }}>{listing.error}</span>
             </div>
@@ -199,11 +206,12 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
             <div
               key={e.path}
               onClick={() => navigate(e.path)}
-              className="hover-bright"
+              className="dropdown-item"
               title={e.path}
               style={{
                 display: 'flex', alignItems: 'center', gap: 9, padding: '7px 12px',
                 cursor: 'pointer', fontSize: 12.5, color: 'var(--text-main)',
+                borderRadius: 0,
                 borderBottom: '1px solid var(--border-subtle)'
               }}
             >
@@ -233,7 +241,7 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
           <button
             onClick={() => canOpen && onPick(listing!.path)}
             disabled={!canOpen}
-            className="hover-bright"
+            className={canOpen ? 'mg-btn-primary' : ''}
             style={{
               background: canOpen ? 'var(--accent-green)' : 'var(--bg-card)',
               color: canOpen ? 'var(--on-accent)' : 'var(--text-dim)',

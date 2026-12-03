@@ -1,4 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { useAnimatedMount } from '../../hooks/useAnimatedMount';
 
 interface TooltipProps {
   content: string;
@@ -19,6 +21,10 @@ export const Tooltip: React.FC<TooltipProps> = ({
 }) => {
   const [isVisible, setIsVisible] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+  const lastCoordsRef = useRef<{ top: number; left: number } | null>(null);
+  if (coords) lastCoordsRef.current = coords;
+
+  const { mounted, visible } = useAnimatedMount(isVisible && Boolean(coords) && !disabled && Boolean(content), 130);
   const triggerRef = useRef<HTMLElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -54,6 +60,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
 
   const handleMouseEnter = () => {
     if (disabled || !content) return;
+    if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       calculatePosition();
       setIsVisible(true);
@@ -71,13 +78,19 @@ export const Tooltip: React.FC<TooltipProps> = ({
     };
   }, []);
 
-  const getTransform = () => {
+  const getTransform = (shown: boolean) => {
+    const scale = shown ? 'scale(1)' : 'scale(0.92)';
     switch (position) {
-      case 'bottom': return 'translateX(-50%)';
-      case 'top': return 'translate(-50%, -100%)';
-      case 'left': return 'translate(-100%, -50%)';
-      case 'right': return 'translateY(-50%)';
-      default: return 'translateX(-50%)';
+      case 'bottom':
+        return `translate(-50%, ${shown ? '0px' : '-4px'}) ${scale}`;
+      case 'top':
+        return `translate(-50%, calc(-100% + ${shown ? '0px' : '4px'})) ${scale}`;
+      case 'left':
+        return `translate(calc(-100% + ${shown ? '0px' : '4px'}), -50%) ${scale}`;
+      case 'right':
+        return `translate(${shown ? '0px' : '-4px'}, -50%) ${scale}`;
+      default:
+        return `translate(-50%, 0px) ${scale}`;
     }
   };
 
@@ -102,28 +115,31 @@ export const Tooltip: React.FC<TooltipProps> = ({
     }
   });
 
+  const activeCoords = coords || lastCoordsRef.current;
+
   return (
     <>
       {child}
-      {isVisible && coords && (
+      {mounted && activeCoords && createPortal(
         <div
           style={{
             position: 'fixed',
-            top: coords.top,
-            left: coords.left,
-            transform: getTransform(),
+            top: activeCoords.top,
+            left: activeCoords.left,
+            transform: getTransform(visible),
+            opacity: visible ? 1 : 0,
             zIndex: 99999,
             pointerEvents: 'none',
             background: 'var(--bg-popover)',
             border: '1px solid var(--border-subtle)',
             boxShadow: '0 8px 22px var(--shadow-heavy)',
-            borderRadius: 6,
-            padding: '3px 8px',
+            borderRadius: 7,
+            padding: '4px 8px',
             display: 'flex',
             alignItems: 'center',
             gap: 6,
             whiteSpace: 'nowrap',
-            animation: 'fadeInTooltip 0.12s ease-out'
+            transition: 'opacity 0.14s var(--ease-out), transform 0.18s var(--ease-spring)'
           }}
         >
           <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-main)' }}>
@@ -144,7 +160,8 @@ export const Tooltip: React.FC<TooltipProps> = ({
               {shortcut}
             </span>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

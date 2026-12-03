@@ -9,7 +9,6 @@ import {
   Globe, 
   Code, 
   BookOpen, 
-
   ExternalLink,
   Bot,
   Plug
@@ -19,6 +18,7 @@ import { alertDialog } from '../modals/AppDialog';
 import { NethersLogo } from '../shared/NethersLogo';
 import { ModelsSettings } from './ModelsSettings';
 import { ProviderId } from '../shared/ProviderLogo';
+import { MotionToggle, MotionSegmented, MotionCheckMark } from '../shared/MotionControls';
 
 interface SettingsViewProps {
   compact: boolean;
@@ -75,13 +75,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [browserProtection, setBrowserProtection] = useState(false);
   const [openLocalhost, setOpenLocalhost] = useState(true);
   const [webSearchEnabled, setWebSearchEnabled] = useState(true);
-  const [httpMode, setHttpMode] = useState('HTTP/2');
+  const [httpMode, setHttpMode] = useState<'HTTP/2' | 'HTTP/1.1'>('HTTP/2');
 
   const t = translations[currentLang];
+  const isFa = currentLang === 'fa';
 
   return (
     <div
-      dir={currentLang === 'fa' ? 'rtl' : 'ltr'}
+      dir={isFa ? 'rtl' : 'ltr'}
       style={{
       display: 'flex',
       flexDirection: compact ? 'column' : 'row',
@@ -123,11 +124,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           }}
           className="hover-bright"
         >
-          {currentLang === 'fa' ? <ArrowRight size={14} /> : <ArrowLeft size={14} />}
+          {isFa ? <ArrowRight size={14} /> : <ArrowLeft size={14} />}
           <span>{t.back}</span>
         </button>
 
-        <div style={{
+        <div className="mg-search-box" style={{
           background: 'rgba(255,255,255,0.04)',
           border: '1px solid var(--border-subtle)',
           borderRadius: '8px',
@@ -154,19 +155,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', flex: 1, overflowY: 'auto' }}>
-          
           <div 
             onClick={() => setActiveCategory('general')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '8px 10px',
-              borderRadius: '6px',
-              cursor: 'pointer',
-              background: activeCategory === 'general' ? 'rgba(255,255,255,0.08)' : 'transparent',
-              color: activeCategory === 'general' ? 'var(--text-main)' : 'var(--text-muted)'
-            }}
+            className="mg-settings-nav hover-bright"
+            data-active={activeCategory === 'general' ? 'true' : 'false'}
           >
             <GeneralIcon size={14} />
             <span>{t.general}</span>
@@ -174,16 +166,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div 
             onClick={() => setActiveCategory('appearance')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '8px 10px',
-              borderRadius: '6px',
-              cursor: 'pointer',
-              background: activeCategory === 'appearance' ? 'rgba(255,255,255,0.08)' : 'transparent',
-              color: activeCategory === 'appearance' ? 'var(--text-main)' : 'var(--text-muted)'
-            }}
+            className="mg-settings-nav hover-bright"
+            data-active={activeCategory === 'appearance' ? 'true' : 'false'}
           >
             <Palette size={14} />
             <span>{t.appearance}</span>
@@ -191,16 +175,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div 
             onClick={() => setActiveCategory('models')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '8px 10px',
-              borderRadius: '6px',
-              cursor: 'pointer',
-              background: activeCategory === 'models' ? 'rgba(255,255,255,0.08)' : 'transparent',
-              color: activeCategory === 'models' ? 'var(--text-main)' : 'var(--text-muted)'
-            }}
+            className="mg-settings-nav hover-bright"
+            data-active={activeCategory === 'models' ? 'true' : 'false'}
           >
             <Cpu size={14} />
             <span>{t.models}</span>
@@ -208,16 +184,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div
             onClick={() => setActiveCategory('agents')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '8px 10px',
-              borderRadius: '6px',
-              cursor: 'pointer',
-              background: activeCategory === 'agents' ? 'rgba(255,255,255,0.08)' : 'transparent',
-              color: activeCategory === 'agents' ? 'var(--text-main)' : 'var(--text-muted)'
-            }}
+            className="mg-settings-nav hover-bright"
+            data-active={activeCategory === 'agents' ? 'true' : 'false'}
           >
             <Bot size={14} />
             <span>{t.agents}</span>
@@ -242,16 +210,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div 
             onClick={() => setActiveCategory('browser')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '8px 10px',
-              borderRadius: '6px',
-              cursor: 'pointer',
-              background: activeCategory === 'browser' ? 'rgba(255,255,255,0.08)' : 'transparent',
-              color: activeCategory === 'browser' ? 'var(--text-main)' : 'var(--text-muted)'
-            }}
+            className="mg-settings-nav hover-bright"
+            data-active={activeCategory === 'browser' ? 'true' : 'false'}
           >
             <Globe size={14} />
             <span>{t.browserNetwork}</span>
@@ -284,6 +244,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               fontSize: '12px',
               cursor: 'pointer'
             }}
+            className="hover-bright"
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
               <BookOpen size={14} />
@@ -291,7 +252,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <ExternalLink size={11} />
           </div>
-
         </div>
 
         <div style={{ paddingTop: '10px', borderTop: '1px solid var(--border-subtle)' }}>
@@ -343,23 +303,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         width: '100%',
         maxWidth: compact ? '100%' : '850px'
       }}>
-        
         {activeCategory === 'browser' && (
-          <>
+          <div key="browser" className="mg-tab-pane" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
             <h2 style={{ fontSize: '18px', fontWeight: 700 }}>{t.browserNetwork}</h2>
 
             {diagnosticResult && (
-              <div dir={currentLang === 'fa' ? 'rtl' : 'ltr'} style={{ padding: '10px 14px', borderRadius: 8, border: `1px solid ${diagnosticResult.ok ? 'rgba(16,185,129,0.4)' : 'rgba(239,68,68,0.4)'}`, background: diagnosticResult.ok ? 'var(--accent-green-dim)' : 'var(--diff-del)', color: diagnosticResult.ok ? 'var(--diff-add-text)' : 'var(--diff-del-text)', fontSize: 12, lineHeight: 1.7 }}>
+              <div
+                dir={isFa ? 'rtl' : 'ltr'}
+                className="mg-card-in"
+                style={{ padding: '10px 14px', borderRadius: 8, border: `1px solid ${diagnosticResult.ok ? 'rgba(16,185,129,0.4)' : 'rgba(239,68,68,0.4)'}`, background: diagnosticResult.ok ? 'var(--accent-green-dim)' : 'var(--diff-del)', color: diagnosticResult.ok ? 'var(--diff-add-text)' : 'var(--diff-del-text)', fontSize: 12, lineHeight: 1.7 }}
+              >
                 {diagnosticResult.message}
               </div>
             )}
 
-            <div style={{
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: '10px',
-              overflow: 'hidden'
-            }}>
+            <div className="mg-settings-panel-box">
               <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-subtle)' }}>
                 <div>
                   <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.browserAutomation}</div>
@@ -375,11 +333,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.browserProtection}</div>
                   <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.browserProtectionDesc}</div>
                 </div>
-                <input 
-                  type="checkbox" 
-                  checked={browserProtection} 
-                  onChange={(e) => setBrowserProtection(e.target.checked)}
-                  style={{ width: '16px', height: '16px', accentColor: 'var(--accent-green)', cursor: 'pointer' }} 
+                <MotionToggle
+                  on={browserProtection}
+                  onChange={setBrowserProtection}
+                  label={t.browserProtection}
                 />
               </div>
 
@@ -388,11 +345,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.openLocalLinks}</div>
                   <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.openLocalLinksDesc}</div>
                 </div>
-                <input 
-                  type="checkbox" 
-                  checked={openLocalhost} 
-                  onChange={(e) => setOpenLocalhost(e.target.checked)}
-                  style={{ width: '16px', height: '16px', accentColor: 'var(--accent-green)', cursor: 'pointer' }} 
+                <MotionToggle
+                  on={openLocalhost}
+                  onChange={setOpenLocalhost}
+                  label={t.openLocalLinks}
                 />
               </div>
 
@@ -401,11 +357,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.openWebLinks}</div>
                   <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.openWebLinksDesc}</div>
                 </div>
-                <input 
-                  type="checkbox" 
-                  checked={webSearchEnabled} 
-                  onChange={(e) => setWebSearchEnabled(e.target.checked)}
-                  style={{ width: '16px', height: '16px', accentColor: 'var(--accent-green)', cursor: 'pointer' }} 
+                <MotionToggle
+                  on={webSearchEnabled}
+                  onChange={setWebSearchEnabled}
+                  label={t.openWebLinks}
                 />
               </div>
             </div>
@@ -413,25 +368,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div style={{ marginTop: '8px' }}>
               <div style={{ fontSize: '12px', color: 'var(--text-dim)', fontWeight: 600, marginBottom: '8px' }}>{t.network}</div>
               
-              <div style={{
-background: 'var(--bg-surface)',
-                border: '1px solid var(--border-subtle)',
-                borderRadius: '10px',
-                overflow: 'hidden'
-              }}>
+              <div className="mg-settings-panel-box">
                 <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-subtle)' }}>
                   <div>
                     <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.httpMode}</div>
                     <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.httpModeDesc}</div>
                   </div>
-                  <select 
+                  <MotionSegmented<'HTTP/2' | 'HTTP/1.1'>
+                    compact
                     value={httpMode}
-                    onChange={(e) => setHttpMode(e.target.value)}
-                    style={{ background: 'rgba(255,255,255,0.06)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)', borderRadius: '6px', padding: '4px 8px', fontSize: '12px', outline: 'none' }}
-                  >
-                    <option value="HTTP/2">HTTP/2</option>
-                    <option value="HTTP/1.1">HTTP/1.1</option>
-                  </select>
+                    options={['HTTP/2', 'HTTP/1.1'] as const}
+                    onChange={setHttpMode}
+                    labels={{ 'HTTP/2': 'HTTP/2', 'HTTP/1.1': 'HTTP/1.1' }}
+                    minWidth={150}
+                  />
                 </div>
 
                 <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -451,26 +401,21 @@ background: 'var(--bg-surface)',
                       fontWeight: 600,
                       cursor: 'pointer'
                     }}
-                    className="hover-bright"
+                    className="mg-btn-primary"
                   >
                     {t.runDiagnosticBtn}
                   </button>
                 </div>
               </div>
             </div>
-          </>
+          </div>
         )}
 
         {activeCategory === 'general' && (
-          <>
+          <div key="general" className="mg-tab-pane" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
             <h2 style={{ fontSize: '18px', fontWeight: 700 }}>{t.general}</h2>
 
-            <div style={{
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: '10px',
-              overflow: 'hidden'
-            }}>
+            <div className="mg-settings-panel-box">
               <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-subtle)' }}>
                 <div style={{ maxWidth: '480px' }}>
                   <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.languageSetting}</div>
@@ -478,110 +423,101 @@ background: 'var(--bg-surface)',
                     {t.languageSettingDesc}
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: '6px' }}>
-                  <button
-                    onClick={() => onLanguageChange('en')}
-                    style={{
-                      background: currentLang === 'en' ? 'var(--accent-green)' : 'rgba(255,255,255,0.06)',
-                      color: currentLang === 'en' ? 'var(--on-accent)' : 'var(--text-main)',
-                      fontWeight: 600,
-                      border: 'none',
-                      borderRadius: '6px',
-                      padding: '6px 14px',
-                      fontSize: '12px',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    English
-                  </button>
-                  <button
-                    onClick={() => onLanguageChange('fa')}
-                    style={{
-                      background: currentLang === 'fa' ? 'var(--accent-green)' : 'rgba(255,255,255,0.06)',
-                      color: currentLang === 'fa' ? 'var(--on-accent)' : 'var(--text-main)',
-                      fontWeight: 600,
-                      border: 'none',
-                      borderRadius: '6px',
-                      padding: '6px 14px',
-                      fontSize: '12px',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    فارسی
-                  </button>
+                <MotionSegmented<Language>
+                  value={currentLang}
+                  options={['en', 'fa'] as const}
+                  onChange={onLanguageChange}
+                  labels={{ en: 'English', fa: 'فارسی' }}
+                  minWidth={160}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeCategory === 'agents' && (
+          <div key="agents" className="mg-tab-pane" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+            <h2 style={{ fontSize: '18px', fontWeight: 700 }}>{t.agents}</h2>
+            <div className="mg-settings-panel-box">
+              <div style={{ padding: '16px', borderBottom: '1px solid var(--border-subtle)' }}>
+                <div style={{ fontSize: '12px', color: 'var(--text-dim)' }}>{t.agentsDesc}</div>
+              </div>
+              <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.autoPatchSetting}</div>
+                  <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.autoPatchDesc}</div>
+                </div>
+                <MotionToggle
+                  on={autoApplyPatch}
+                  onChange={onToggleAutoPatch}
+                  label={t.autoPatchSetting}
+                />
+              </div>
+              <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid var(--border-subtle)' }}>
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.autoRunSetting}</div>
+                  <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.autoRunDesc}</div>
+                </div>
+                <MotionToggle
+                  on={!requireCommandApproval}
+                  onChange={onToggleCommandApproval}
+                  label={t.autoRunSetting}
+                />
+              </div>
+              <div style={{ padding: '12px 16px', borderTop: '1px solid var(--border-subtle)', fontSize: '11.5px', color: 'var(--text-dim)', lineHeight: 1.7 }}>
+                {t.agentsScopeNote}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeCategory === 'appearance' && (
+          <div key="appearance" className="mg-tab-pane" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+            <h2 style={{ fontSize: '18px', fontWeight: 700 }}>{t.appearance}</h2>
+            <div className="mg-settings-panel-box" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.themeSetting}</div>
+                <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.themeSettingDesc}</div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '12px' }}>
+                <div
+                  onClick={() => onThemeChange('dark')}
+                  className={`mg-card ${currentTheme === 'dark' ? 'is-selected' : ''}`}
+                  style={{ padding: '12px', background: '#0a0b0e', cursor: 'pointer' }}
+                >
+                  {currentTheme === 'dark' && <span className="mg-burst" />}
+                  {currentTheme === 'dark' && <span className="mg-shine-clip"><span className="mg-shine" /></span>}
+                  <div style={{ height: '56px', background: '#14171d', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.08)', borderLeft: '3px solid #10b981', marginBottom: '8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 10px', gap: '6px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1 }}>
+                      <span style={{ width: '60%', height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.12)' }} />
+                      <span style={{ width: '20%', height: '8px', borderRadius: '4px', background: 'rgba(16,185,129,0.5)' }} />
+                    </div>
+                    {currentTheme === 'dark' && <span style={{ color: 'var(--accent-green)', display: 'inline-flex' }}><MotionCheckMark size={14} /></span>}
+                  </div>
+                  <div style={{ fontSize: '12px', fontWeight: 600, color: '#f3f4f6' }}>{t.themeDarkTitle}</div>
+                  <div style={{ fontSize: '10.5px', color: '#9ca3af', marginTop: '2px' }}>{t.themeDarkDesc}</div>
+                </div>
+                <div
+                  onClick={() => onThemeChange('light')}
+                  className={`mg-card ${currentTheme === 'light' ? 'is-selected' : ''}`}
+                  style={{ padding: '12px', background: '#ffffff', cursor: 'pointer' }}
+                >
+                  {currentTheme === 'light' && <span className="mg-burst" />}
+                  {currentTheme === 'light' && <span className="mg-shine-clip"><span className="mg-shine" /></span>}
+                  <div style={{ height: '56px', background: '#f1f5f3', borderRadius: '6px', border: '1px solid rgba(15,23,20,0.1)', borderLeft: '3px solid #059669', marginBottom: '8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 10px', gap: '6px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1 }}>
+                      <span style={{ width: '60%', height: '8px', borderRadius: '4px', background: 'rgba(15,23,20,0.12)' }} />
+                      <span style={{ width: '20%', height: '8px', borderRadius: '4px', background: 'rgba(5,150,105,0.45)' }} />
+                    </div>
+                    {currentTheme === 'light' && <span style={{ color: 'var(--accent-green)', display: 'inline-flex' }}><MotionCheckMark size={14} /></span>}
+                  </div>
+                  <div style={{ fontSize: '12px', fontWeight: 600, color: '#111827' }}>{t.themeLightTitle}</div>
+                  <div style={{ fontSize: '10.5px', color: '#4b5563', marginTop: '2px' }}>{t.themeLightDesc}</div>
                 </div>
               </div>
             </div>
-          </>
+          </div>
         )}
-
-{activeCategory === 'agents' && (
-  <>
-    <h2 style={{ fontSize: '18px', fontWeight: 700 }}>{t.agents}</h2>
-    <div style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: '10px', overflow: 'hidden' }}>
-      <div style={{ padding: '16px', borderBottom: '1px solid var(--border-subtle)' }}>
-        <div style={{ fontSize: '12px', color: 'var(--text-dim)' }}>{t.agentsDesc}</div>
-      </div>
-      <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div>
-          <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.autoPatchSetting}</div>
-          <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.autoPatchDesc}</div>
-        </div>
-        <input
-          type="checkbox"
-          checked={autoApplyPatch}
-          onChange={onToggleAutoPatch}
-          style={{ width: '16px', height: '16px', accentColor: 'var(--accent-green)', cursor: 'pointer' }}
-        />
-      </div>
-      <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid var(--border-subtle)' }}>
-        <div>
-          <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.autoRunSetting}</div>
-          <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.autoRunDesc}</div>
-        </div>
-        <input
-          type="checkbox"
-          checked={!requireCommandApproval}
-          onChange={onToggleCommandApproval}
-          style={{ width: '16px', height: '16px', accentColor: 'var(--accent-green)', cursor: 'pointer' }}
-        />
-      </div>
-      <div style={{ padding: '12px 16px', borderTop: '1px solid var(--border-subtle)', fontSize: '11.5px', color: 'var(--text-dim)', lineHeight: 1.7 }}>
-        {t.agentsScopeNote}
-      </div>
-    </div>
-  </>
-)}
-
-{activeCategory === 'appearance' && (
-  <>
-    <h2 style={{ fontSize: '18px', fontWeight: 700 }}>{t.appearance}</h2>
-    <div style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      <div>
-        <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.themeSetting}</div>
-        <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.themeSettingDesc}</div>
-      </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '12px' }}>
-        <div onClick={() => onThemeChange('dark')} style={{ padding: '12px', borderRadius: '10px', border: currentTheme === 'dark' ? '2px solid var(--accent-green)' : '1px solid var(--border-subtle)', background: '#0a0b0e', cursor: 'pointer' }}>
-          <div style={{ height: '56px', background: '#14171d', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.08)', borderLeft: '3px solid #10b981', marginBottom: '8px', display: 'flex', alignItems: 'center', padding: '0 10px', gap: '6px' }}>
-            <span style={{ width: '60%', height: '8px', borderRadius: '4px', background: 'rgba(255,255,255,0.12)' }} />
-            <span style={{ width: '20%', height: '8px', borderRadius: '4px', background: 'rgba(16,185,129,0.5)' }} />
-          </div>
-          <div style={{ fontSize: '12px', fontWeight: 600, color: '#f3f4f6' }}>{t.themeDarkTitle}</div>
-          <div style={{ fontSize: '10.5px', color: '#9ca3af', marginTop: '2px' }}>{t.themeDarkDesc}</div>
-        </div>
-        <div onClick={() => onThemeChange('light')} style={{ padding: '12px', borderRadius: '10px', border: currentTheme === 'light' ? '2px solid var(--accent-green)' : '1px solid var(--border-subtle)', background: '#ffffff', cursor: 'pointer' }}>
-          <div style={{ height: '56px', background: '#f1f5f3', borderRadius: '6px', border: '1px solid rgba(15,23,20,0.1)', borderLeft: '3px solid #059669', marginBottom: '8px', display: 'flex', alignItems: 'center', padding: '0 10px', gap: '6px' }}>
-            <span style={{ width: '60%', height: '8px', borderRadius: '4px', background: 'rgba(15,23,20,0.12)' }} />
-            <span style={{ width: '20%', height: '8px', borderRadius: '4px', background: 'rgba(5,150,105,0.45)' }} />
-          </div>
-          <div style={{ fontSize: '12px', fontWeight: 600, color: '#111827' }}>{t.themeLightTitle}</div>
-          <div style={{ fontSize: '10.5px', color: '#4b5563', marginTop: '2px' }}>{t.themeLightDesc}</div>
-        </div>
-      </div>
-    </div>
-  </>
-)}
 
         {activeCategory === 'integrations' && (
           <>
@@ -628,134 +564,23 @@ TOOL_CALL:<tool_name>\n<json-args>`}</pre>
         )}
 
         {activeCategory === 'models' && (
-          <ModelsSettings
-            lang={currentLang}
-            defaultProvider={defaultProvider}
-            onDefaultProviderChange={onDefaultProviderChange}
-            deepThink={isDeepThink}
-            onDeepThinkChange={onDeepThinkChange}
-            geminiThinking={geminiThinking || 'medium'}
-            onGeminiThinkingChange={(lv) => onGeminiThinkingChange && onGeminiThinkingChange(lv)}
-            chatgptThink={chatgptThink !== false}
-            onChatgptThinkChange={(en) => onChatgptThinkChange && onChatgptThinkChange(en)}
-            zaiThinking={zaiThinking || 'high'}
-            onZaiThinkingChange={(lv) => onZaiThinkingChange && onZaiThinkingChange(lv)}
-          />
+          <div key="models" className="mg-tab-pane">
+            <ModelsSettings
+              lang={currentLang}
+              defaultProvider={defaultProvider}
+              onDefaultProviderChange={onDefaultProviderChange}
+              deepThink={isDeepThink}
+              onDeepThinkChange={onDeepThinkChange}
+              geminiThinking={geminiThinking || 'medium'}
+              onGeminiThinkingChange={(lv) => onGeminiThinkingChange && onGeminiThinkingChange(lv)}
+              chatgptThink={chatgptThink !== false}
+              onChatgptThinkChange={(en) => onChatgptThinkChange && onChatgptThinkChange(en)}
+              zaiThinking={zaiThinking || 'high'
+              }
+              onZaiThinkingChange={(lv) => onZaiThinkingChange && onZaiThinkingChange(lv)}
+            />
+          </div>
         )}
-
-        {/*
-            <h2 style={{ fontSize: '18px', fontWeight: 700 }}>{t.models}</h2>
-
-            <div style={{
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: '10px',
-              padding: '16px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '14px'
-            }}>
-              <div>
-                <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.activeModels}</div>
-                <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.activeModelsDesc}</div>
-              </div>
-
-              <div style={{
-                padding: '14px',
-                background: 'rgba(16, 185, 129, 0.05)',
-                border: '1px solid rgba(16, 185, 129, 0.3)',
-                borderRadius: '8px',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center'
-              }}>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--accent-green)' }}>DeepSeek 4.1 Flash</span>
-                    <span style={{ background: 'var(--accent-green)', color: 'var(--on-accent)', fontSize: '9px', fontWeight: 800, padding: '2px 6px', borderRadius: '4px' }}>DEFAULT</span>
-                  </div>
-                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                    Ultra-low latency autonomous code engineering & fast tool calling.
-                  </div>
-                </div>
-                <Check size={16} color="var(--accent-green)" />
-              </div>
-
-              <div style={{ padding:'14px', background:'rgba(16,163,127,0.05)', border:'1px solid rgba(16,163,127,0.3)', borderRadius:8, display:'flex', justifyContent:'space-between', alignItems:'center' }}>
-                <div>
-                  <div style={{ display:'flex', alignItems:'center', gap:8 }}>
-                    <span style={{ fontSize:13, fontWeight:700, color:'#10a37f' }}>ChatGPT (OpenAI)</span>
-                    <span style={{ background:'#10a37f', color:'#fff', fontSize:9, fontWeight:800, padding:'2px 6px', borderRadius:4 }}>WEB</span>
-                  </div>
-                  <div style={{ fontSize:11, color:'var(--text-muted)', marginTop:4 }}>
-                    Autonomous engineering via your own ChatGPT account — Think levels supported.
-                  </div>
-                </div>
-                {provider === 'chatgpt' && <Check size={16} color="#10a37f" />}
-              </div>
-
-              {provider === 'deepseek' ? (
-                <div style={{
-                  padding: '14px',
-                  background: 'rgba(255, 255, 255, 0.02)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: '8px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center'
-                }}>
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: 700 }}>DeepThink (Reasoning Mode)</div>
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                      Deep reasoning & complex chain-of-thought analysis, powered by DeepSeek 4.1 Flash.
-                    </div>
-                  </div>
-                  <input 
-                    type="checkbox" 
-                    checked={isDeepThink} 
-                    onChange={onToggleDeepThink}
-                    style={{ width: '16px', height: '16px', accentColor: 'var(--accent-green)', cursor: 'pointer' }} 
-                  />
-                </div>
-              ) : provider === 'gemini' ? (
-                <div style={{ padding: '14px', background: 'rgba(255,255,255,0.02)', border: '1px solid var(--border-subtle)', borderRadius: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: 700 }}>{t.thinkingLevelSetting}</div>
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>{t.thinkingLevelDesc}</div>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    {(['low', 'medium', 'high'] as const).map(lv => (
-                      <button key={lv} onClick={() => onGeminiThinkingChange && onGeminiThinkingChange(lv)}
-                        style={{
-                          background: (geminiThinking || 'medium') === lv ? 'var(--accent-green)' : 'rgba(255,255,255,0.06)',
-                          color: (geminiThinking || 'medium') === lv ? 'var(--on-accent)' : 'var(--text-main)',
-                          fontWeight: 600, border: 'none', borderRadius: 6, padding: '6px 12px',
-                          fontSize: 12, cursor: 'pointer', textTransform: 'capitalize'
-                        }}>
-                        {lv}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div style={{ padding: '14px', background: 'rgba(255,255,255,0.02)', border: '1px solid var(--border-subtle)', borderRadius: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: 700 }}>{t.thinkChatgptSetting}</div>
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>{t.thinkChatgptDesc}</div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={chatgptThink !== false}
-                    onChange={(e) => onChatgptThinkChange && onChatgptThinkChange(e.target.checked)}
-                    style={{ width: '16px', height: '16px', accentColor: '#10a37f', cursor: 'pointer' }}
-                  />
-                </div>
-              )}
-
-            </div>
-          </>
-        */}
-
       </main>
     </div>
   );

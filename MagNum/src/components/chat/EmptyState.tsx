@@ -8,8 +8,6 @@ import {
   ChevronRight,
   ChevronLeft,
   X,
-  Sparkles,
-  Brain,
   PanelRight,
   PanelLeft,
   ChevronDown
@@ -21,6 +19,8 @@ import { Tooltip } from '../shared/Tooltip';
 import { RepoPickerMenu, isScratchPath } from '../shared/RepoPicker';
 import { ConnectionDock, ProvidersStatus, ProviderName } from '../layout/ConnectionDock';
 import { AttachmentPreview } from '../shared/AttachmentViews';
+import { ThinkingModeButton } from './ThinkingModeButton';
+import { useAnimatedMount } from '../../hooks/useAnimatedMount';
 import { stageAttachments as stageToProvider, unstageAttachment } from '../../utils/attachmentStaging';
 import {
   getModelCharLimit,
@@ -29,6 +29,13 @@ import {
   getHigherLimitProviderNames
 } from '../../utils/providerLimits';
 import { Language, translations } from '../../i18n/translations';
+
+const PROVIDER_RGB: Record<ProviderName, string> = {
+  deepseek: '77, 107, 254',
+  gemini: '66, 133, 244',
+  chatgpt: '16, 163, 127',
+  zai: '139, 92, 246'
+};
 
 interface EmptyStateProps {
   repoName: string;
@@ -58,8 +65,10 @@ interface EmptyStateProps {
   onSelectProvider: (provider: 'deepseek' | 'gemini' | 'chatgpt' | 'zai') => void;
   geminiThinking?: 'low' | 'medium' | 'high';
   onCycleThinking?: () => void;
+  onSelectGeminiThinking?: (level: 'low' | 'medium' | 'high') => void;
   zaiThinking?: ZaiThinkingLevel;
   onCycleZaiThinking?: () => void;
+  onSelectZaiThinking?: (level: ZaiThinkingLevel) => void;
   chatgptThink?: boolean;
   onToggleChatgptThink?: () => void;
   providers: ProvidersStatus;
@@ -89,8 +98,10 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   onSelectProvider,
   geminiThinking,
   onCycleThinking,
+  onSelectGeminiThinking,
   zaiThinking,
   onCycleZaiThinking,
+  onSelectZaiThinking,
   chatgptThink = true,
   onToggleChatgptThink,
   providers,
@@ -110,18 +121,32 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [repoMenu, setRepoMenu] = useState(false);
 
+  const skillMenuMount = useAnimatedMount(isMenuOpen, 170);
+  const showSidebarMount = useAnimatedMount(!isSidebarOpen, 180);
+  const showPanelMount = useAnimatedMount(!activeRightTab, 180);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const plusBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (plusBtnRef.current && plusBtnRef.current.contains(target)) return;
+      if (menuRef.current && !menuRef.current.contains(target)) {
         setIsMenuOpen(false);
       }
     };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsMenuOpen(false);
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
   }, []);
 
   useEffect(() => {
@@ -195,6 +220,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   const MAX_TOTAL_SIZE = 300 * 1024 * 1024;
   const maxMessageChars = getModelCharLimit(selectedProvider);
   const charCounterAt = getCharCounterThreshold(maxMessageChars);
+  const canSend = !sendBlocked && (Boolean(inputVal.trim()) || attachments.length > 0);
 
   const handleInputChange = (next: string) => {
     setInputVal((prev) => {
@@ -292,28 +318,42 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   return (
     <div style={{ flex: 1, width: '100%', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <div style={{ height: 44, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 14px', gap: 6 }}>
-        {!isSidebarOpen ? (
-          <Tooltip content={t.showSidebar} shortcut="Ctrl+B" position="bottom">
-            <button
-              onClick={onToggleSidebar}
-              className="hover-bright"
-              style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', padding: 4, borderRadius: 6, cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-            >
-              <PanelLeft size={14} />
-            </button>
-          </Tooltip>
-        ) : <div />}
-        {!activeRightTab ? (
-          <Tooltip content={t.showPanel} shortcut="Ctrl Alt B" position="bottom">
-            <button
-              onClick={onTogglePanel}
-              className="hover-bright"
-              style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', padding: 4, borderRadius: 6, cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-            >
-              <PanelRight size={14} />
-            </button>
-          </Tooltip>
-        ) : <div />}
+        <div>
+          {showSidebarMount.mounted && (
+            <Tooltip content={t.showSidebar} shortcut="Ctrl+B" position="bottom">
+              <button
+                onClick={onToggleSidebar}
+                className="mg-icon-btn"
+                style={{
+                  color: 'var(--text-dim)', padding: 5,
+                  opacity: showSidebarMount.visible ? 1 : 0,
+                  transform: showSidebarMount.visible ? 'scale(1)' : 'scale(0.8)',
+                  transition: 'opacity 0.18s ease, transform 0.22s var(--ease-spring), background-color 0.18s ease, color 0.18s ease'
+                }}
+              >
+                <PanelLeft size={14} />
+              </button>
+            </Tooltip>
+          )}
+        </div>
+        <div>
+          {showPanelMount.mounted && (
+            <Tooltip content={t.showPanel} shortcut="Ctrl Alt B" position="bottom">
+              <button
+                onClick={onTogglePanel}
+                className="mg-icon-btn"
+                style={{
+                  color: 'var(--text-dim)', padding: 5,
+                  opacity: showPanelMount.visible ? 1 : 0,
+                  transform: showPanelMount.visible ? 'scale(1)' : 'scale(0.8)',
+                  transition: 'opacity 0.18s ease, transform 0.22s var(--ease-spring), background-color 0.18s ease, color 0.18s ease'
+                }}
+              >
+                <PanelRight size={14} />
+              </button>
+            </Tooltip>
+          )}
+        </div>
       </div>
 
       <div style={{ flex: 1, display: 'flex', overflow: 'hidden', minHeight: 0 }}>
@@ -331,10 +371,12 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
               <button
                 onClick={() => setRepoMenu(v => !v)}
                 className="hover-bright"
-                style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-muted)', background: 'transparent', border: 'none', padding: '3px 6px', borderRadius: 4, cursor: 'pointer' }}
+                style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-muted)', background: 'transparent', border: 'none', padding: '4px 8px', borderRadius: 6, cursor: 'pointer' }}
               >
                 <span dir="auto" style={{ fontWeight: 600, color: 'var(--text-main)' }}>{repoLabel}</span>
-                <ChevronDown size={11} />
+                <span className="mg-chevron-down" data-open={repoMenu ? 'true' : 'false'}>
+                  <ChevronDown size={11} />
+                </span>
               </button>
               <RepoPickerMenu
                 open={repoMenu}
@@ -352,6 +394,8 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
           </div>}
 
           <div
+            className="mg-composer-card mg-composer-enter"
+            data-dragging={isDragging ? 'true' : 'false'}
             onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
             onDragLeave={(e) => { e.preventDefault(); setIsDragging(false); }}
             onDrop={(e) => {
@@ -359,8 +403,24 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
               setIsDragging(false);
               if (!isAndroid && e.dataTransfer.files?.length) addFiles(e.dataTransfer.files);
             }}
-            style={{ width: '100%', maxWidth: '640px', background: 'var(--bg-surface)', border: isDragging ? '1px dashed var(--accent-green)' : '1px solid var(--border-subtle)', borderRadius: '14px', padding: '12px 14px', boxShadow: '0 10px 40px var(--shadow-heavy)', display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative' }}
+            style={{
+              '--pc-rgb': PROVIDER_RGB[selectedProvider],
+              width: '100%',
+              maxWidth: '640px',
+              background: 'var(--bg-surface)',
+              border: isDragging ? '1px dashed var(--accent-green)' : '1px solid var(--border-subtle)',
+              borderRadius: '16px',
+              padding: '13px 15px',
+              boxShadow: '0 10px 40px var(--shadow-heavy)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+              position: 'relative',
+              zIndex: 20
+            } as React.CSSProperties}
           >
+            <span className="mg-shine-clip"><span className="mg-shine" /></span>
+
             {attachments.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 6, alignItems: 'center' }}>
                 <AttachmentPreview attachments={attachments} variant="composer" onRemove={removeAttachment} lang={lang} />
@@ -383,26 +443,61 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: isAndroid ? 'flex-end' : 'space-between', flexWrap: 'wrap', gap: '8px', paddingTop: '4px' }}>
               {!isAndroid && <div style={{ display: 'flex', alignItems: 'center', gap: '6px', position: 'relative' }}>
                 <button
-                  onClick={() => setIsMenuOpen(!isMenuOpen)}
+                  ref={plusBtnRef}
+                  type="button"
+                  onClick={() => setIsMenuOpen(v => !v)}
                   title={t.addSkillsAttachTitle}
-                  style={{ background: isMenuOpen ? 'var(--bg-surface-hover)' : 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '50%', width: '26px', height: '26px', color: isMenuOpen ? 'var(--text-main)' : 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.15s ease', flexShrink: 0 }}
+                  className="mg-plus-btn"
+                  data-open={isMenuOpen ? 'true' : 'false'}
+                  style={{
+                    background: isMenuOpen ? 'var(--bg-surface-hover)' : 'var(--bg-card)',
+                    border: `1px solid ${isMenuOpen ? 'var(--border-active)' : 'var(--border-subtle)'}`,
+                    borderRadius: '50%',
+                    width: '26px',
+                    height: '26px',
+                    color: isMenuOpen ? 'var(--accent-green)' : 'var(--text-muted)',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0
+                  }}
                 >
                   <Plus size={15} />
                 </button>
 
                 {activeSkill && (
-                  <span dir={isFa ? 'rtl' : 'ltr'} style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '3px 9px', borderRadius: '8px', fontSize: '11px', fontWeight: 700, color: activeSkill.color, background: `${activeSkill.color}1f`, border: `1px solid ${activeSkill.color}66`, animation: 'none' }}>
+                  <span
+                    key={activeSkill.id}
+                    dir={isFa ? 'rtl' : 'ltr'}
+                    className="mg-chip-in"
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: '5px', padding: '3px 9px',
+                      borderRadius: '8px', fontSize: '11px', fontWeight: 700,
+                      color: activeSkill.color, background: `${activeSkill.color}1f`,
+                      border: `1px solid ${activeSkill.color}66`
+                    }}
+                  >
                     {activeSkill.icon}
                     <span>{getSkillText(activeSkill, lang).name}</span>
-                    <X size={12} style={{ cursor: 'pointer', opacity: 0.85 }} onClick={() => setActiveSkill(null)} />
+                    <X size={12} className="hover-bright" style={{ cursor: 'pointer', opacity: 0.85 }} onClick={() => setActiveSkill(null)} />
                   </span>
                 )}
 
-                {isMenuOpen && (
+                {skillMenuMount.mounted && (
                   <div
                     ref={menuRef}
                     dir={isFa ? 'rtl' : 'ltr'}
-                    style={{ position: 'absolute', top: '100%', left: '0', marginTop: '8px', width: '360px', maxWidth: '92vw', background: 'var(--bg-popover)', border: '1px solid var(--border-subtle)', borderRadius: '12px', boxShadow: '0 16px 40px var(--shadow-heavy)', padding: '6px', zIndex: 1000, display: 'flex', flexDirection: 'column', gap: '2px' }}
+                    className="mg-popover"
+                    data-origin="top-start"
+                    data-state={skillMenuMount.visible ? 'open' : 'closed'}
+                    style={{
+                      position: 'absolute', top: '100%', left: '0', marginTop: '8px',
+                      width: '360px', maxWidth: '92vw', background: 'var(--bg-popover)',
+                      border: '1px solid var(--border-subtle)', borderRadius: '12px',
+                      boxShadow: '0 16px 40px var(--shadow-heavy)', padding: '6px', zIndex: 1000,
+                      display: 'flex', flexDirection: 'column', gap: '2px'
+                    }}
                   >
                     <div style={{ padding: '6px 8px', borderBottom: '1px solid var(--border-subtle)', marginBottom: '4px' }}>
                       <input
@@ -417,7 +512,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                     {filteredSkills.map((s) => {
                       const st = getSkillText(s, lang);
                       return (
-                        <div key={s.id} onClick={() => selectSkill(s)} className="hover-bright" style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '7px 10px', borderRadius: '6px', cursor: 'pointer' }}>
+                        <div key={s.id} onClick={() => selectSkill(s)} className="dropdown-item" style={{ gap: '10px', justifyContent: 'flex-start', padding: '7px 10px' }}>
                           <div style={{ width: '16px', display: 'flex', justifyContent: 'center', color: s.color }}>{s.icon}</div>
                           <div style={{ display: 'flex', flexDirection: 'column' }}>
                             <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-main)' }}>{st.name}</span>
@@ -427,14 +522,14 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                       );
                     })}
                     <div style={{ height: '1px', background: 'var(--border-subtle)', margin: '4px 0' }} />
-                    <div onClick={() => fileInputRef.current?.click()} className="hover-bright" style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '7px 10px', borderRadius: '6px', cursor: 'pointer' }}>
+                    <div onClick={() => fileInputRef.current?.click()} className="dropdown-item" style={{ gap: '10px', justifyContent: 'flex-start', padding: '7px 10px' }}>
                       <Paperclip size={14} color="var(--text-muted)" />
                       <div style={{ display: 'flex', flexDirection: 'column' }}>
                         <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-main)' }}>{t.attachLabel}</span>
                         <span style={{ fontSize: '10px', color: 'var(--text-dim)' }}>{t.attachDesc}</span>
                       </div>
                     </div>
-                    <div onClick={() => alertDialog({ title: t.mcpAlertTitle, message: t.mcpAlertMessage })} className="hover-bright" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 10px', borderRadius: '6px', cursor: 'pointer' }}>
+                    <div onClick={() => alertDialog({ title: t.mcpAlertTitle, message: t.mcpAlertMessage })} className="dropdown-item" style={{ padding: '7px 10px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                         <Box size={14} color="var(--text-muted)" />
                         <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-main)' }}>{t.mcpLabel}</span>
@@ -451,63 +546,20 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                     {inputVal.length}/{maxMessageChars}
                   </span>
                 )}
-                {selectedProvider === 'deepseek' ? (
-                  <button
-                    type="button"
-                    aria-pressed={isDeepThink}
-                    onClick={onToggleDeepThink}
-                    title={isDeepThink ? t.deepThinkOn : t.deepThinkOff}
-                    style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '11px', color: isDeepThink ? 'var(--accent-green)' : 'var(--text-muted)', cursor: 'pointer', padding: '3px 8px', borderRadius: '6px', background: isDeepThink ? 'var(--accent-green-dim)' : 'var(--bg-card)', border: `1px solid ${isDeepThink ? 'var(--border-active)' : 'var(--border-subtle)'}` }}
-                  >
-                    <Sparkles size={11} />
-                    <span style={{ fontWeight: 600 }}>DeepThink</span>
-                  </button>
-                ) : selectedProvider === 'gemini' ? (
-                  <button
-                    onClick={onCycleThinking}
-                    title={t.geminiThinkTip(geminiThinking || 'medium')}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: 5, fontSize: 11,
-                      color: 'var(--accent-green)', padding: '3px 8px', borderRadius: 8,
-                      background: 'var(--accent-green-dim)', border: '1px solid var(--border-active)',
-                      flexShrink: 0, cursor: 'pointer'
-                    }}
-                  >
-                    <Sparkles size={11} />
-                    <span style={{ fontWeight: 600, textTransform: 'capitalize' }}>{geminiThinking || 'medium'}</span>
-                  </button>
-                ) : selectedProvider === 'zai' ? (
-                  <button
-                    onClick={onCycleZaiThinking}
-                    title={t.zaiThinkTip(zaiThinking || 'high')}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: 5, fontSize: 11,
-                      color: '#8b5cf6', padding: '3px 8px', borderRadius: 8,
-                      background: 'rgba(139,92,246,0.12)', border: '1px solid rgba(139,92,246,0.4)',
-                      flexShrink: 0, cursor: 'pointer'
-                    }}
-                  >
-                    <Sparkles size={11} />
-                    <span style={{ fontWeight: 600, textTransform: 'capitalize' }}>{zaiThinking || 'high'}</span>
-                  </button>
-
-                ) : (
-                  <button
-                    onClick={onToggleChatgptThink}
-                    title={chatgptThink ? t.chatgptThinkOn : t.chatgptThinkOff}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: 5, fontSize: 11,
-                      color: chatgptThink ? '#10a37f' : 'var(--text-muted)',
-                      padding: '3px 8px', borderRadius: 8,
-                      background: chatgptThink ? 'rgba(16,163,127,0.12)' : 'var(--bg-card)',
-                      border: `1px solid ${chatgptThink ? 'rgba(16,163,127,0.4)' : 'var(--border-subtle)'}`,
-                      flexShrink: 0, cursor: 'pointer'
-                    }}
-                  >
-                    <Brain size={11} />
-                    <span style={{ fontWeight: 600 }}>Think</span>
-                  </button>
-                )}
+                <ThinkingModeButton
+                  provider={selectedProvider}
+                  isDeepThink={isDeepThink}
+                  onToggleDeepThink={onToggleDeepThink}
+                  geminiThinking={geminiThinking}
+                  onCycleThinking={onCycleThinking}
+                  onSelectGeminiThinking={onSelectGeminiThinking}
+                  zaiThinking={zaiThinking}
+                  onCycleZaiThinking={onCycleZaiThinking}
+                  onSelectZaiThinking={onSelectZaiThinking}
+                  chatgptThink={chatgptThink}
+                  onToggleChatgptThink={onToggleChatgptThink}
+                  lang={lang}
+                />
                 <ConnectionDock
                   providers={providers}
                   selectedProvider={selectedProvider}
@@ -519,10 +571,19 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
                   lang={lang}
                 />
                 <button
+                  type="button"
                   onClick={handleSend}
                   aria-label={t.sendTip}
-                  disabled={sendBlocked || (!inputVal.trim() && attachments.length === 0)}
-                  style={{ background: (inputVal.trim() || attachments.length > 0) ? 'var(--accent-green)' : 'var(--bg-card)', color: (inputVal.trim() || attachments.length > 0) ? 'var(--on-accent)' : 'var(--text-dim)', border: 'none', borderRadius: '50%', width: '26px', height: '26px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: (inputVal.trim() || attachments.length > 0) ? 'pointer' : 'default', transition: 'all 0.15s' }}
+                  disabled={!canSend}
+                  className="mg-send-btn"
+                  data-active={canSend ? 'true' : 'false'}
+                  style={{
+                    background: canSend ? 'var(--accent-green)' : 'var(--bg-card)',
+                    color: canSend ? 'var(--on-accent)' : 'var(--text-dim)',
+                    border: 'none', borderRadius: '50%', width: '26px', height: '26px',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    cursor: canSend ? 'pointer' : 'default'
+                  }}
                 >
                   <ArrowUp size={14} />
                 </button>
@@ -539,7 +600,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
               {t.multitaskChip}
             </button>
           </div>
-          <div dir={isFa ? 'rtl' : 'ltr'} style={{ marginTop: '20px', fontSize: '11px', color: 'var(--text-dim)' }}>
+          <div className="mg-hero-hint-enter" dir={isFa ? 'rtl' : 'ltr'} style={{ marginTop: '20px', fontSize: '11px', color: 'var(--text-dim)' }}>
             {t.askHintBefore}
             <code
               dir="ltr"

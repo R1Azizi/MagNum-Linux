@@ -1046,7 +1046,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   const tabs: PanelKey[] = openTabs.includes(tab) ? openTabs : [...openTabs, tab];
 
   return (
-    <aside className="inspector-drawer" aria-label="Inspector" style={{
+    <aside className="inspector-drawer mg-tab-pane" aria-label="Inspector" style={{
       '--drawer-width': `${width}px`,
       borderLeft: '1px solid var(--border-subtle)',
       background: 'var(--bg-topbar)',

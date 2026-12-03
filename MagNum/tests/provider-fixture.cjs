@@ -47,7 +47,7 @@ replace('browser-driver', class {
   async waitForCompletion() {
     url = conversation;
     if (this.activityStep !== undefined) {
-      return JSON.stringify([
+      const decision = [
         { action: 'execute_command', params: { command: 'node activity.cjs' } },
         { action: 'patch_file', params: { patches: [
           { file: 'file.txt', search: 'agent target', replace: 'agent update' },
@@ -55,7 +55,8 @@ replace('browser-driver', class {
         ] } },
         { action: 'create_file', params: { file: 'created.txt', content: 'written by MagNum' } },
         { action: 'execute_command', params: { command: 'node wait.cjs' } }
-      ][this.activityStep++]);
+      ][this.activityStep++];
+      return '```json\n' + JSON.stringify(decision) + '\n```';
     }
     if (this.message.includes('test-pipeline')) {
       return JSON.stringify({ action: 'execute_command', params: { command: 'node worker.cjs agent | node sink.cjs agent' } });

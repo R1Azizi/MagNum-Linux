@@ -1,5 +1,6 @@
-const { checkConversation } = require('./conversation-access');
 'use strict';
+
+const { checkConversation, isNewPage, sameConversation } = require('./conversation-access');
 
 
 
@@ -20,7 +21,8 @@ const GEMINI_MSG = {
     preparing: 'Gemini is preparing response...',
     errorPrefix: (e) => `Gemini error: ${e}`,
     timeout: 'Gemini response timed out before completion. Please re-send your prompt.',
-    mediaRejected: 'Gemini rejected the attached file.'
+    mediaRejected: 'Gemini rejected the attached file.',
+    skippingPreference: 'Gemini asked to choose a response — clicking Skip automatically...'
   },
   fa: {
     closed: 'اتصال با \u200FGemini\u200F قطع شده است. لطفاً دوباره متصل شوید.',
@@ -31,7 +33,8 @@ const GEMINI_MSG = {
     preparing: '\u200FGemini\u200F در حال آماده‌سازی پاسخ است...',
     errorPrefix: (e) => `خطای \u200FGemini\u200F: \u200F${e}\u200F`,
     timeout: 'زمان انتظار برای دریافت پاسخ \u200FGemini\u200F به پایان رسید. لطفاً پیام خود را دوباره بفرستید.',
-    mediaRejected: 'فایل پیوست‌شده توسط \u200FGemini\u200F پذیرفته نشد.'
+    mediaRejected: 'فایل پیوست‌شده توسط \u200FGemini\u200F پذیرفته نشد.',
+    skippingPreference: '\u200FGemini\u200F دو خروجی نمایش داد — در حال زدن خودکار گزینه \u200FSkip\u200F...'
   }
 };
 
@@ -108,17 +111,20 @@ class GeminiDriver {
   }
   abort() {
     this.isAborted = true;
-    return this.clickStopButton().catch(() => {});
+    if (this.replyTarget && this._baseline) return this.clickStopButton(this.replyTarget).catch(() => {});
   }
   async humanClick(target) {
     if (!this.page || this.page.isClosed()) return false;
     try {
-      let box = null;
+      let loc = null;
       if (typeof target === 'string') {
-        box = await this.page.locator(target).last().boundingBox({ timeout: 2000 }).catch(() => null);
+        loc = this.page.locator(target).last();
       } else if (target && typeof target.boundingBox === 'function') {
-        box = await target.boundingBox({ timeout: 2000 }).catch(() => null);
+        loc = target;
       }
+      if (!loc) return false;
+      await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+      const box = await loc.boundingBox({ timeout: 2000 }).catch(() => null);
       if (!box || box.width <= 0 || box.height <= 0) return false;
       const clickX = box.x + box.width * (0.3 + Math.random() * 0.4);
       const clickY = box.y + box.height * (0.3 + Math.random() * 0.4);
@@ -132,7 +138,33 @@ class GeminiDriver {
       return false;
     }
   }
-  
+
+  assertRoute(target, allowNewConversation = false) {
+    if (this.isAborted) throw new Error(this.t('cancelled'));
+    const url = this.page.url();
+    if (allowNewConversation && isNewPage('gemini', target) && sameConversation('gemini', url, url)) return;
+    this.assertSendTarget?.();
+    if (url === target || sameConversation('gemini', target, url)) return;
+    const error = new Error('The Gemini browser changed chats before the action could finish.');
+    error.code = 'PROVIDER_CHAT_CHANGED';
+    throw error;
+  }
+
+  async dismissPreferenceIfPresent(target, onStatus) {
+    const deadline = Date.now() + 12000;
+    let clicked = false;
+    while (Date.now() < deadline) {
+      this.assertRoute(target);
+      const state = await this.extractLiveState({ preferenceTarget: target, clickPreference: !clicked });
+      this.assertRoute(target);
+      if (state && !state.hasPreferencePrompt) return clicked;
+      if (state?.skipClicked) clicked = true;
+      onStatus?.(this.t('skippingPreference'));
+      await this.page.waitForTimeout(100);
+    }
+    throw new Error(this.t('sendFailed'));
+  }
+
   async setThinkingLevel(level = MAGNUM_THINKING_LEVEL) {
     if (!this.page || this.page.isClosed()) return false;
     const wanted = String(level).toLowerCase();
@@ -326,16 +358,17 @@ class GeminiDriver {
     }
     return null;
   }
-  async clickStopButton() {
+  async clickStopButton(target) {
     if (!this.page || this.page.isClosed()) return false;
     try {
-      return await this.page.evaluate(() => {
+      return await this.page.evaluate(target => {
+        if (location.href !== target) return false;
         const stop = document.querySelector('ms-stop-button, button[aria-label*="Stop" i], ms-run-button [class*="stop"]');
         if (stop) { stop.click(); return true; }
         const run = document.querySelector('ms-run-button');
         if (run && /stop/i.test(run.innerText || run.textContent || '')) { run.click(); return true; }
         return false;
-      });
+      }, target);
     } catch {
       return false;
     }
@@ -345,7 +378,11 @@ class GeminiDriver {
     this.assertSendTarget?.();
     if (options.lang) this.lang = options.lang === 'fa' ? 'fa' : 'en';
     if (!this.page || this.page.isClosed()) throw new Error(this.t('closed'));
-    
+    const target = this.page.url();
+    this.replyTarget = null;
+    await this.dismissPreferenceIfPresent(target, options.onStatus);
+    this.assertRoute(target);
+
     await this.ensureModel(AI_STUDIO_MODEL);
     if (options.thinkingLevel) {
       await this.setThinkingLevel(options.thinkingLevel);
@@ -365,6 +402,7 @@ class GeminiDriver {
     await this.page.waitForTimeout(150);
     let result = null;
     for (let attempt = 1; attempt <= 2 && !(result && result.ok); attempt++) {
+      this.assertRoute(target);
       result = await this.page.evaluate(injectPromptAIStudio, String(text));
       if (result && result.ok) break;
       await this.page.waitForTimeout(400);
@@ -375,11 +413,13 @@ class GeminiDriver {
     console.log(`✅ AI Studio injection OK (method: ${result.via})`);
     await this.page.waitForTimeout(300);
     
-    this.assertSendTarget?.();
+    this.assertRoute(target);
+    this.replyTarget = target;
     await this.page.keyboard.press('Control+Enter');
     await this.page.waitForTimeout(600);
     
-    const started = await this.page.evaluate(() => {
+    this.assertRoute(target, true);
+    const started = this.page.url() !== target || await this.page.evaluate(() => {
       const run = document.querySelector('ms-run-button');
       const stop = document.querySelector('ms-stop-button, button[aria-label*="Stop" i]');
       const ta = document.querySelector('textarea[placeholder*="Start typing"], textarea');
@@ -388,16 +428,19 @@ class GeminiDriver {
     if (!started) {
       const runBtn = this.page.locator('ms-run-button').last();
       if (await runBtn.isVisible({ timeout: 800 }).catch(() => false)) {
-        this.assertSendTarget?.();
+        this.assertRoute(target);
         await this.humanClick(runBtn);
       }
     }
     await this.page.waitForTimeout(800);
+    this.assertRoute(target, true);
+    this.replyTarget = this.page.url();
+    this.assertSendTarget?.();
   }
-  async extractLiveState() {
+  async extractLiveState({ preferenceTarget = null, clickPreference = false } = {}) {
     if (!this.page || this.page.isClosed()) return null;
     try {
-      return await this.page.evaluate(() => {
+      return await this.page.evaluate(({ preferenceTarget, clickPreference }) => {
         const visible = (el) => {
           if (!el) return false;
           const r = el.getBoundingClientRect();
@@ -434,17 +477,37 @@ class GeminiDriver {
         if (finishedMarker && !stoppable && !legacyStop) stopVisible = false;
 
         // 4) Body text ONLY from the last model turn
+        const wrapCodeFence = (raw, lang = 'json') => {
+          const s = (raw || '').trim();
+          const maxRun = (s.match(/`+/g) || []).reduce((m, r) => Math.max(m, r.length), 2);
+          const fence = '`'.repeat(Math.max(3, maxRun + 1));
+          return fence + lang + '\n' + s + '\n' + fence;
+        };
+
         let bodyText = '';
         if (lastTurn) {
           const pres = Array.from(lastTurn.querySelectorAll('ms-code-block pre, pre'))
-            .filter(p => norm(p.innerText || p.textContent || '').length > 0);
+            .map(p => norm(p.innerText || p.textContent || ''))
+            .filter(t => t.length > 0);
+          const actionPre = [...pres].reverse().find(t => /["«“]action["»”]\s*:/i.test(t));
           const isThoughtTurn = lastTurn.classList.contains('thought-activity-host');
-          if (pres.length) {
-            bodyText = norm(pres[pres.length - 1].innerText || pres[pres.length - 1].textContent || '');
+          if (actionPre) {
+            bodyText = wrapCodeFence(actionPre, 'json');
           } else if (!isThoughtTurn) {
             const clone = lastTurn.cloneNode(true);
-            clone.querySelectorAll('.author-label, .actions-container, .turn-footer, button, .timestamp, .model-run-time-pill, ms-thoughts, [class*="thought"]').forEach(n => n.remove());
-            bodyText = norm(clone.innerText || clone.textContent || '');
+            clone.querySelectorAll('.author-label, .actions-container, .turn-footer, button, .timestamp, .model-run-time-pill, ms-thoughts, [class*="thought"], .code-block-decoration').forEach(n => n.remove());
+            clone.querySelectorAll('br').forEach(br => br.replaceWith(document.createTextNode('\n')));
+            clone.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, blockquote, tr').forEach(b => {
+              b.appendChild(document.createTextNode('\n'));
+            });
+            const fullText = norm(clone.innerText || clone.textContent || '');
+            if (/["«“]action["»”]\s*:/i.test(fullText) || !pres.length) {
+              bodyText = fullText;
+            } else {
+              bodyText = wrapCodeFence(pres[pres.length - 1], 'json');
+            }
+          } else if (pres.length) {
+            bodyText = wrapCodeFence(pres[pres.length - 1], 'json');
           }
         }
 
@@ -466,18 +529,50 @@ class GeminiDriver {
           BANNER_RATE_RE.test(errorText) ||
           (!isActionOrCode && bodyText.length > 0 && bodyText.length <= 350 && PLAIN_TURN_RATE_RE.test(bodyText));
 
-        return { bodyText, turnIds, turnCount: modelTurns.length, lastTurnId, stopVisible, finishedMarker, rateLimit, errorText };
-      });
+        // A Skip belongs to the prompt only when it shares its question's
+        // controls. A Skip in navigation, composer, or answer text is unrelated.
+        const excluded = el => el.closest('ms-navbar-v2, ms-right-side-panel, ms-prompt-box, ms-code-block, pre, code, ms-cmark-node, .skip-content, .cdk-visually-hidden');
+        const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, p, div, span'))
+          .filter(el => !el.children.length && !excluded(el) && visible(el)
+            && /^which response do you prefer\??$/i.test(norm(el.textContent)));
+        let skipButton;
+        for (const heading of headings) {
+          for (let group = heading.parentElement, depth = 0;
+            group && group !== document.body && !group.matches('main, [role="main"]') && depth < 5;
+            group = group.parentElement, depth++) {
+            const buttons = Array.from(group.querySelectorAll('button, [role="button"]'))
+              .filter(b => visible(b) && !excluded(b));
+            const candidate = buttons.find(b => /^(skip|رد کردن)$/i.test(norm(b.textContent))
+              || /^skip\b.*prefer/i.test(b.getAttribute('aria-label') || ''));
+            if (candidate && (group.matches('[role="dialog"], [data-test-id*="preference" i], ms-response-preference')
+                || buttons.some(b => /^(submit|ارسال)$/i.test(norm(b.textContent))))) {
+              skipButton = candidate;
+              break;
+            }
+          }
+          if (skipButton) break;
+        }
+        const skipClicked = Boolean(clickPreference && location.href === preferenceTarget && !stopVisible && skipButton
+          && !skipButton.disabled && skipButton.getAttribute('aria-disabled') !== 'true');
+        if (skipClicked) skipButton.click();
+        return {
+          bodyText, turnIds, turnCount: modelTurns.length, lastTurnId, stopVisible, finishedMarker,
+          hasPreferencePrompt: headings.length > 0, skipClicked, rateLimit, errorText,
+          url: location.href
+        };
+      }, { preferenceTarget, clickPreference });
     } catch {
       return null;
     }
   }
   async waitForCompletion(onProgress, onStatus = null) {
-    this.isAborted = false;
-    const baseline = this._baseline || { ids: [], lastText: '', count: 0 };
+    if (this.isAborted) throw new Error(this.t('cancelled'));
+    if (!this.replyTarget || !this._baseline) throw new Error(this.t('sendFailed'));
+    const baseline = this._baseline;
     const baseIds = new Set(baseline.ids || []);
     let lastLen = -1, stable = 0, loops = 0, emptyNew = 0;
     let sawRunning = false, sawNewTurn = false, lastEmitted = '';
+    let preferenceDismissals = 0;
 
     while (true) {
       if (this.isAborted) throw new Error(this.t('cancelled'));
@@ -486,8 +581,18 @@ class GeminiDriver {
       if (this.isAborted) throw new Error(this.t('cancelled'));
       loops++;
       const state = await this.extractLiveState();
-      if (!state) continue;
+      this.assertRoute(this.replyTarget, true);
+      if (!state || state.url !== this.page.url()) continue;
+      this.replyTarget = state.url;
       if (state.rateLimit) { const e = new Error('GEMINI_RATE_LIMIT'); e.code = 'GEMINI_RATE_LIMIT'; throw e; }
+
+      if (state.hasPreferencePrompt) {
+        if (++preferenceDismissals > 2) throw new Error(this.t('sendFailed'));
+        await this.dismissPreferenceIfPresent(this.replyTarget, onStatus);
+        stable = 0;
+        lastLen = -1;
+        continue;
+      }
 
       const running = state.stopVisible;
       if (running) sawRunning = true;
@@ -527,7 +632,7 @@ class GeminiDriver {
         continue;
       }
 
-      const text = state.bodyText || '';
+      const text = isNewTurn ? state.bodyText || '' : '';
       if (text.length > 5) {
         emptyNew = 0;
         if (text.length === lastLen) stable++;
@@ -539,9 +644,11 @@ class GeminiDriver {
         if (stable >= need) {
           await this.page.waitForTimeout(500);
           const verify = await this.extractLiveState();
-          if (verify && !verify.stopVisible && (verify.bodyText || '') === text &&
+          this.assertRoute(this.replyTarget);
+          if (verify && verify.url === this.page.url() && !verify.stopVisible && !verify.hasPreferencePrompt && (verify.bodyText || '') === text &&
             (!state.lastTurnId || verify.lastTurnId === state.lastTurnId)) {
             console.log('✅ AI Studio response finished and verified (turn-id baseline).');
+            this._baseline = null;
             return text;
           }
           if (verify && verify.stopVisible) sawRunning = true;
@@ -650,15 +757,49 @@ class GeminiDriver {
   async startNewChat() {
     if (!this.page || this.page.isClosed()) return false;
     try {
-      await this.page.goto(AI_STUDIO_NEW_CHAT, { waitUntil: 'domcontentloaded', timeout: 20000 });
-      await this.page.waitForTimeout(1200);
       this._baseline = null;
-      return true;
+      const checkClean = () => this.page.evaluate(() => {
+        const onNew = location.origin === 'https://aistudio.google.com' && /\/prompts\/new_chat\/?$/.test(location.pathname);
+        const hasTurns = document.querySelectorAll('ms-chat-turn').length > 0;
+        const ta = document.querySelector('ms-prompt-box textarea, textarea, [contenteditable="true"][role="textbox"]');
+        const hasText = ta && (ta.value ?? ta.textContent).trim().length > 0;
+        const hasMedia = document.querySelectorAll('.prompt-media-item-container, [data-test-id="prompt-media-container"]').length > 0;
+        return onNew && ta && !hasTurns && !hasText && !hasMedia;
+      }).catch(() => false);
+      if (await checkClean()) return true;
+
+      const clickedClear = await this.page.evaluate(() => {
+        const btns = Array.from(document.querySelectorAll('button[data-test-clear="outside"], button[aria-label="New chat"]'));
+        const btn = btns.find(b => {
+          const r = b.getBoundingClientRect();
+          return r && r.width > 0 && r.height > 0 && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+        });
+        if (btn) { btn.click(); return true; }
+        return false;
+      }).catch(() => false);
+
+      if (clickedClear) {
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          if (this.page.isClosed()) return false;
+          if (await checkClean()) return true;
+          await this.page.waitForTimeout(80);
+        }
+      }
+
+      await this.page.goto(AI_STUDIO_NEW_CHAT, { waitUntil: 'domcontentloaded', timeout: 20000 });
+      await this.page.waitForSelector('ms-prompt-box textarea, textarea[placeholder*="Start typing"], textarea', { timeout: 8000 }).catch(() => {});
+      this._baseline = null;
+      return await checkClean();
     } catch (e) {
       console.warn('AI Studio startNewChat warning:', e.message);
       return false;
     }
   }
+  getConversationCandidate() {
+    return this.replyTarget;
+  }
+
   async getChatUrl() {
     if (!this.page || this.page.isClosed()) return null;
     return this.page.url();

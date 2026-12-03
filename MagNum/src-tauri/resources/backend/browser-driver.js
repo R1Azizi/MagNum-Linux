@@ -802,11 +802,76 @@ class DeepSeekDriver {
         const lastAssistantItem = assistantItemsAfterUser.length ? assistantItemsAfterUser[assistantItemsAfterUser.length - 1] : null;
         const lastAssistantKey = lastAssistantItem ? (lastAssistantItem.getAttribute('data-virtual-list-item-key') || '') : '';
 
-        const MD_SEL = 'p[class*="ds-markdown"], [class*="ds-markdown-paragraph"], pre, [class*="code-block"]';
-        const allNodes = Array.from(document.querySelectorAll(MD_SEL))
-          .filter(el => !inThink(el) && afterThink(el) && notUser(el) && afterLastUser(el) && beforeInput(el) && visible(el));
-        const nodes = allNodes.filter(el => !allNodes.some(o => o !== el && o.contains(el)));
-        let bodyText = nodes.map(n => (n.innerText || n.textContent || '').trim()).filter(Boolean).join('\n');
+        const scopeRoot = lastAssistantItem || document;
+        const filterAnswerEl = (el) =>
+          !inThink(el) && afterThink(el) && notUser(el) && afterLastUser(el) && beforeInput(el) && visible(el);
+
+        const wrapCodeFence = (raw, lang = 'json') => {
+          const s = (raw || '').trim();
+          const maxRun = (s.match(/`+/g) || []).reduce((m, r) => Math.max(m, r.length), 2);
+          const fence = '`'.repeat(Math.max(3, maxRun + 1));
+          return fence + lang + '\n' + s + '\n' + fence;
+        };
+
+        const rawPres = Array.from(scopeRoot.querySelectorAll('pre')).filter(filterAnswerEl);
+        const actionPre = [...rawPres].reverse().find(p =>
+          /["«“]action["»”]\s*:/i.test(p.innerText || p.textContent || '')
+        );
+
+        const extractCleanMdRoot = (root) => {
+          const pieces = [];
+          const walk = (el) => {
+            if (!el || !visible(el) || inThink(el)) return;
+            if (el.matches('pre')) {
+              const codeText = (el.innerText || el.textContent || '').trim();
+              if (codeText) pieces.push(wrapCodeFence(codeText, ''));
+              return;
+            }
+            if (el.matches('.md-code-block, [class*="code-block"]')) {
+              const pre = el.querySelector('pre');
+              if (pre) {
+                const codeText = (pre.innerText || pre.textContent || '').trim();
+                let lang = '';
+                const banner = el.querySelector('[class*="banner"], [class*="info-string"], [class*="header"]');
+                if (banner) {
+                  const firstWord = (banner.innerText || banner.textContent || '').trim().split(/\s+/)[0] || '';
+                  if (/^[a-z0-9_-]{1,20}$/i.test(firstWord) && !/^(copy|download)$/i.test(firstWord)) {
+                    lang = firstWord;
+                  }
+                }
+                if (codeText) pieces.push(wrapCodeFence(codeText, lang));
+                return;
+              }
+            }
+            if (el.matches('p, li, h1, h2, h3, h4, h5, h6, blockquote, table')) {
+              if (!el.querySelector('pre, .md-code-block, [class*="code-block"], p, ul, ol, table')) {
+                const txt = (el.innerText || el.textContent || '').trim();
+                if (txt) pieces.push(txt);
+                return;
+              }
+            }
+            if (el.children && el.children.length > 0) {
+              for (const ch of Array.from(el.children)) walk(ch);
+            } else {
+              const txt = (el.innerText || el.textContent || '').trim();
+              if (txt) pieces.push(txt);
+            }
+          };
+          walk(root);
+          return pieces.join('\n').trim();
+        };
+
+        let bodyText = '';
+        if (actionPre) {
+          bodyText = wrapCodeFence(actionPre.innerText || actionPre.textContent || '', 'json');
+        } else {
+          const mdRootsAll = Array.from(scopeRoot.querySelectorAll('.ds-markdown, .ds-assistant-message-main-content'))
+            .filter(filterAnswerEl);
+          const mdRoots = mdRootsAll.filter(el => !mdRootsAll.some(o => o !== el && o.contains(el)));
+          if (mdRoots.length) {
+            bodyText = mdRoots.map(extractCleanMdRoot).filter(Boolean).join('\n');
+          }
+        }
 
         let hasCodeBlock = false;
         if (lastAssistantItem) {
@@ -814,6 +879,13 @@ class DeepSeekDriver {
         } else {
           hasCodeBlock = Array.from(document.querySelectorAll('pre, [class*="code-block"]'))
             .some(el => visible(el) && afterLastUser(el) && beforeInput(el) && notUser(el) && !inThink(el));
+        }
+
+        if (!bodyText) {
+          const MD_SEL = 'p[class*="ds-markdown"], [class*="ds-markdown-paragraph"], pre, [class*="code-block"]';
+          const allNodes = Array.from(document.querySelectorAll(MD_SEL)).filter(filterAnswerEl);
+          const nodes = allNodes.filter(el => !allNodes.some(o => o !== el && o.contains(el)));
+          bodyText = nodes.map(n => (n.innerText || n.textContent || '').trim()).filter(Boolean).join('\n');
         }
 
         if (!bodyText) {

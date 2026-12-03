@@ -30,7 +30,7 @@ export const AttachmentPreview: React.FC<Props> = ({ attachments, variant = 'mes
         const src = attSrc(att);
         if (isImageAtt(att) && src) {
           return (
-            <div key={att.id} style={{ position: 'relative', width: size, height: size, flexShrink: 0 }}>
+            <div key={att.id} className="mg-chip-in" style={{ position: 'relative', width: size, height: size, flexShrink: 0 }}>
               <button
                 type="button"
                 className="hover-bright"
@@ -42,11 +42,21 @@ export const AttachmentPreview: React.FC<Props> = ({ attachments, variant = 'mes
                   overflow: 'hidden', cursor: 'zoom-in', background: 'var(--bg-card)'
                 }}
               >
-                <img src={src} alt={att.name} draggable={false} loading="lazy"
-                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+                <img
+                  src={src}
+                  alt={att.name}
+                  draggable={false}
+                  loading="lazy"
+                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', transition: 'transform 0.25s var(--ease-out)' }}
+                  onMouseEnter={(e) => { e.currentTarget.style.transform = 'scale(1.06)'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; }}
+                />
               </button>
               {onRemove && (
-                <button type="button" title={t.removeBtn}
+                <button
+                  type="button"
+                  title={t.removeBtn}
+                  className="hover-bright"
                   onClick={(e) => { e.stopPropagation(); onRemove(att.id); }}
                   style={{
                     position: 'absolute', top: -6, right: -6, width: 18, height: 18,
@@ -54,7 +64,8 @@ export const AttachmentPreview: React.FC<Props> = ({ attachments, variant = 'mes
                     background: 'var(--bg-popover)', color: 'var(--text-muted)',
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                     cursor: 'pointer', padding: 0, boxShadow: '0 2px 8px var(--shadow-heavy)'
-                  }}>
+                  }}
+                >
                   <X size={10} />
                 </button>
               )}
@@ -62,7 +73,7 @@ export const AttachmentPreview: React.FC<Props> = ({ attachments, variant = 'mes
           );
         }
         return (
-          <div key={att.id} style={{
+          <div key={att.id} className="mg-chip-in" style={{
             display: 'flex', alignItems: 'center', gap: 7, background: 'var(--bg-card)',
             border: '1px solid var(--border-subtle)', borderRadius: 8, padding: '5px 9px',
             fontSize: 11, color: 'var(--text-main)', maxWidth: 220
@@ -71,8 +82,13 @@ export const AttachmentPreview: React.FC<Props> = ({ attachments, variant = 'mes
             <span title={att.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{att.name}</span>
             <span style={{ color: 'var(--text-dim)', fontSize: 10, flexShrink: 0 }}>{fmtSize(att.size || 0)}</span>
             {onRemove && (
-              <button type="button" title={t.removeBtn} onClick={() => onRemove(att.id)}
-                style={{ background: 'transparent', border: 'none', color: 'var(--diff-del-text)', cursor: 'pointer', display: 'flex', padding: 1, flexShrink: 0 }}>
+              <button
+                type="button"
+                title={t.removeBtn}
+                className="mg-icon-btn"
+                onClick={() => onRemove(att.id)}
+                style={{ color: 'var(--diff-del-text)', padding: 2, flexShrink: 0 }}
+              >
                 <X size={11} />
               </button>
             )}

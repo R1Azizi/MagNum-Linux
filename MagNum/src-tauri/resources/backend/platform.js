@@ -124,13 +124,12 @@ async function pickFolder() {
 
 // ------------------------------------------------------------ file manager
 
-function revealInFileManager(dir) {
-  if (IS_WIN) {
-    exec(`explorer.exe "${dir.replace(/\//g, '\\')}"`);
-    return;
-  }
+function revealInFileManager(target, { select = false } = {}) {
+  const cmd = IS_WIN ? 'explorer.exe' : IS_MAC ? 'open' : 'xdg-open';
+  const args = IS_WIN && select ? ['/select,' + path.normalize(target)]
+    : [select ? path.dirname(target) : target];
   try {
-    const child = spawn(IS_MAC ? 'open' : 'xdg-open', [dir], { stdio: 'ignore', detached: true });
+    const child = spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true });
     child.on('error', () => {});
     child.unref();
   } catch {}

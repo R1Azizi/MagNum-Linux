@@ -1,4 +1,5 @@
 import React from 'react';
+import type { FileNode } from '../types';
 import { AgentIcon, EMOJI_TO_ICON, AgentIconKind } from './agentIcons';
 
 const CARET_SENTINEL = '\uE000';
@@ -24,30 +25,44 @@ const EMOJI_SPLIT_RE = new RegExp(
   'g'
 );
 
+export const FileResolverContext = React.createContext<(token: string) => string | undefined>(() => undefined);
+
+export function buildFileResolver(tree: FileNode[]) {
+  const paths = new Set<string>();
+  const byName = new Map<string, string | undefined>();
+  const visit = (nodes: FileNode[]) => {
+    for (const node of nodes) {
+      if (node.isDir) {
+        visit(node.children || []);
+      } else {
+        const path = node.relPath.replace(/\\/g, '/');
+        paths.add(path);
+        byName.set(node.name, byName.has(node.name) ? undefined : path);
+      }
+    }
+  };
+  visit(tree);
+  return (token: string) => {
+    const path = token.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+      .replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '');
+    return paths.has(path) ? path : byName.get(path);
+  };
+}
+
+function InlineCode({ value }: { value: string }) {
+  const path = React.useContext(FileResolverContext)(value);
+  return <code dir="ltr" data-file-path={path} style={{
+    unicodeBidi: 'isolate', background: 'var(--bg-card)', padding: '2px 6px', borderRadius: 4,
+    fontSize: 12, color: 'var(--code-text)', fontFamily: 'var(--font-mono, "JetBrains Mono", monospace)'
+  }}>{value}</code>;
+}
+
 export function formatInline(text: string): React.ReactNode {
   if (!text) return null;
   const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\uE000)/g);
   return tokens.map((token, i) => {
     if (token === CARET_SENTINEL) return <span key={i} className="streaming-caret" />;
-    if (token.startsWith('`') && token.endsWith('`')) {
-      return (
-        <code
-          key={i}
-          dir="ltr"
-          style={{
-            unicodeBidi: 'isolate',
-            background: 'var(--bg-card)',
-            padding: '2px 6px',
-            borderRadius: '4px',
-            fontSize: '12px',
-            color: 'var(--code-text)',
-            fontFamily: 'var(--font-mono, "JetBrains Mono", monospace)'
-          }}
-        >
-          {token.slice(1, -1)}
-        </code>
-      );
-    }
+    if (token.startsWith('`') && token.endsWith('`')) return <InlineCode key={i} value={token.slice(1, -1)} />;
     if (token.startsWith('**') && token.endsWith('**')) {
       return <strong key={i} style={{ color: 'var(--text-main)', fontWeight: 700, unicodeBidi: 'isolate' }}>{token.slice(2, -2)}</strong>;
     }
@@ -75,7 +90,7 @@ function renderMarkdownTable(tableLines: string[], key: number | string) {
 
   return (
     <div key={key} dir={textDir(tableLines.join(' '))} style={{ margin: '14px 0', overflowX: 'auto' }}>
-      <table style={{
+      <table data-markdown-table={tableLines.join('\n')} style={{
         width: '100%',
         borderCollapse: 'collapse',
         background: 'var(--bg-table)',
@@ -111,7 +126,16 @@ function renderMarkdownTable(tableLines: string[], key: number | string) {
 
 export function MarkdownRenderer({ content }: { content: string }) {
   if (!content) return null;
-  const parts = content.split(/(```[\s\S]*?```)/g);
+  const parts: { prose?: string; lang?: string; code?: string }[] = [];
+  const fences = /(?:^|\n)[ \t]*(`{3,})([\w+-]*)[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\1(?=[ \t]*(?:\r?\n|$))/g;
+  let offset = 0;
+  for (const match of content.matchAll(fences)) {
+    const index = match.index ?? 0;
+    if (index > offset) parts.push({ prose: content.slice(offset, index) });
+    parts.push({ lang: match[2], code: match[3] });
+    offset = index + match[0].length;
+  }
+  if (offset < content.length) parts.push({ prose: content.slice(offset) });
   const rootDir = textDir(content);
   const isRtl = rootDir === 'rtl';
 
@@ -132,11 +156,8 @@ export function MarkdownRenderer({ content }: { content: string }) {
       }}
     >
       {parts.map((part, idx) => {
-        if (part.startsWith('```') && part.endsWith('```')) {
-           const lines = part.slice(3, -3).trim().split('\n');
-           const firstLine = lines[0].trim();
-           const lang = /^[a-zA-Z0-9_-]+$/.test(firstLine) ? firstLine : '';
-           const codeBody = lang ? lines.slice(1).join('\n') : lines.join('\n');
+        if (part.code !== undefined) {
+           const { lang, code: codeBody } = part;
            const codeLines = codeBody.split('\n');
            const MAX_DISPLAY_LINES = 200;
            const displayCode = codeLines.length > MAX_DISPLAY_LINES
@@ -166,7 +187,7 @@ export function MarkdownRenderer({ content }: { content: string }) {
           );
         }
 
-        const paragraphs = part.split('\n\n');
+        const paragraphs = (part.prose || '').split('\n\n');
         return paragraphs.map((para, pIdx) => {
           const lines = para.split('\n');
 

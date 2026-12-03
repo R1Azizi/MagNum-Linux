@@ -346,6 +346,20 @@ export const translations = {
     failedLoadImage: 'Failed to load image',
     imageViewerHint: 'Scroll to zoom · Drag to pan · Double-click to toggle · Esc to close',
 
+    // Context Menu
+    ctxCut: 'Cut',
+    ctxCopy: 'Copy',
+    ctxPaste: 'Paste',
+    ctxSelectAll: 'Select All',
+    ctxCopyMessage: 'Copy Message',
+    ctxAddToChat: 'Add to Chat',
+    ctxOpenFile: 'Open File',
+    ctxRevealInExplorer: 'Reveal in File Explorer',
+    ctxCopyPath: 'Copy Path',
+    ctxDownload: 'Download',
+    ctxCopyTable: 'Copy Table',
+    ctxCopyAsMarkdown: 'Copy as Markdown',
+
     // Settings Model Note
     thinkingLevelSetting: 'Thinking Level (Gemini)',
     thinkingLevelDesc: 'Reasoning depth for Gemini answers. Default: Medium. The pill in the chat box cycles it quickly.',
@@ -693,7 +707,21 @@ export const translations = {
     failedLoadImage: 'بارگذاری تصویر ناموفق بود',
     imageViewerHint: 'اسکرول برای بزرگ‌نمایی · کشیدن برای جابه‌جایی · دوبار کلیک برای تغییر نما · \u200FEsc\u200F برای بستن',
 
-    // تنظیمات مدل‌ها
+    // منوی کلیک راست
+ ctxCut: 'برش',
+ ctxCopy: 'رونوشت',
+ ctxPaste: 'چسباندن',
+ ctxSelectAll: 'انتخاب همه',
+ ctxCopyMessage: 'کپی پیام',
+ ctxAddToChat: 'افزودن به گفتگو',
+ ctxOpenFile: 'باز کردن فایل',
+ ctxRevealInExplorer: 'نمایش در فایل اکسپلورر',
+ ctxCopyPath: 'کپی مسیر',
+ ctxDownload: 'دانلود',
+ ctxCopyTable: 'کپی جدول',
+ ctxCopyAsMarkdown: 'کپی به صورت Markdown',
+
+ // تنظیمات مدل‌ها
     thinkingLevelSetting: 'سطح استدلال (\u200FGemini\u200F)',
     thinkingLevelDesc: 'عمق استدلال مدل \u200FGemini\u200F؛ پیش‌فرض: \u200FMedium\u200F. با دکمه داخل کادر گفتگو به‌سرعت تغییر می‌کند.',
     thinkChatgptSetting: '\u200FThink\u200F (\u200FChatGPT\u200F)',

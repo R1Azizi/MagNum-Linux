@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Info } from 'lucide-react';
 import { Language, translations } from '../../i18n/translations';
+import { useAnimatedMount } from '../../hooks/useAnimatedMount';
 
 export interface DialogOptions {
   title: string;
@@ -43,11 +44,17 @@ function close(ok: boolean) {
 
 export const AppDialogHost: React.FC<{ lang?: Language }> = ({ lang = 'en' }) => {
   const [dialog, setDialog] = useState<DialogState | null>(currentDialog);
+  const [activeSnapshot, setActiveSnapshot] = useState<DialogState | null>(currentDialog);
+  const { mounted, visible } = useAnimatedMount(Boolean(dialog), 200);
   const t = translations[lang];
 
   useEffect(() => {
-    listeners.add(setDialog);
-    return () => { listeners.delete(setDialog); };
+    const onDialogChange = (d: DialogState | null) => {
+      setDialog(d);
+      if (d) setActiveSnapshot(d);
+    };
+    listeners.add(onDialogChange);
+    return () => { listeners.delete(onDialogChange); };
   }, []);
 
   useEffect(() => {
@@ -57,12 +64,14 @@ export const AppDialogHost: React.FC<{ lang?: Language }> = ({ lang = 'en' }) =>
     return () => window.removeEventListener('keydown', onKey);
   }, [dialog]);
 
-  if (!dialog) return null;
-  const isConfirm = dialog.mode === 'confirm';
+  if (!mounted || !activeSnapshot) return null;
+  const isConfirm = activeSnapshot.mode === 'confirm';
 
   return (
     <div
       onMouseDown={() => close(false)}
+      className="mg-modal-backdrop"
+      data-state={visible ? 'open' : 'closed'}
       style={{
         position: 'fixed', inset: 0,
         background: 'rgba(0, 0, 0, 0.65)', backdropFilter: 'blur(8px)',
@@ -72,6 +81,7 @@ export const AppDialogHost: React.FC<{ lang?: Language }> = ({ lang = 'en' }) =>
       <div
         dir={lang === 'fa' ? 'rtl' : 'ltr'}
         onMouseDown={(e) => e.stopPropagation()}
+        className="mg-modal-card"
         style={{
           width: 400, background: 'var(--bg-surface)',
           border: '1px solid var(--border-subtle)', borderRadius: 12,
@@ -83,16 +93,16 @@ export const AppDialogHost: React.FC<{ lang?: Language }> = ({ lang = 'en' }) =>
           <div style={{
             width: 30, height: 30, borderRadius: 8, flexShrink: 0,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            background: dialog.danger ? 'var(--diff-del)' : 'var(--accent-green-dim)',
-            color: dialog.danger ? 'var(--diff-del-text)' : 'var(--accent-green)'
+            background: activeSnapshot.danger ? 'var(--diff-del)' : 'var(--accent-green-dim)',
+            color: activeSnapshot.danger ? 'var(--diff-del-text)' : 'var(--accent-green)'
           }}>
-            {dialog.danger ? <AlertTriangle size={15} /> : <Info size={15} />}
+            {activeSnapshot.danger ? <AlertTriangle size={15} /> : <Info size={15} />}
           </div>
-          <span style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-main)' }}>{dialog.title}</span>
+          <span style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-main)' }}>{activeSnapshot.title}</span>
         </div>
 
         <div dir="auto" className="selectable-text" style={{ fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.7, paddingInlineStart: 40 }}>
-          {dialog.message}
+          {activeSnapshot.message}
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
@@ -102,19 +112,19 @@ export const AppDialogHost: React.FC<{ lang?: Language }> = ({ lang = 'en' }) =>
               className="hover-bright"
               style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid var(--border-subtle)', color: 'var(--text-main)', padding: '6px 14px', borderRadius: 7, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
             >
-              {dialog.cancelLabel || t.cancel}
+              {activeSnapshot.cancelLabel || t.cancel}
             </button>
           )}
           <button
             onClick={() => close(true)}
-            className="hover-bright"
+            className="hover-bright mg-btn-primary"
             style={{
-              background: dialog.danger ? '#ef4444' : 'var(--accent-green)',
-              border: 'none', color: dialog.danger ? '#fff' : 'var(--on-accent)',
+              background: activeSnapshot.danger ? '#ef4444' : 'var(--accent-green)',
+              border: 'none', color: activeSnapshot.danger ? '#fff' : 'var(--on-accent)',
               padding: '6px 16px', borderRadius: 7, fontSize: 12, fontWeight: 700, cursor: 'pointer'
             }}
           >
-            {dialog.confirmLabel || (isConfirm ? t.confirm : t.ok)}
+            {activeSnapshot.confirmLabel || (isConfirm ? t.confirm : t.ok)}
           </button>
         </div>
       </div>

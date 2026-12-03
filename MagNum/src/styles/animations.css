@@ -1,0 +1,1055 @@
+:root {
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* ---------- Core Keyframes (shared DNA with ModelsSettings) ---------- */
+@keyframes mg-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes mg-card-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.988); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes mg-hero-repo-in {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes mg-inputbar-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.99); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes mg-msg-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes mg-pop {
+  0% { transform: scale(0.76); }
+  60% { transform: scale(1.1); }
+  100% { transform: scale(1); }
+}
+
+@keyframes mg-chip-in {
+  from { opacity: 0; transform: scale(0.6) rotate(-10deg); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes mg-burst {
+  0% { opacity: 0.88; transform: scale(0.96); }
+  100% { opacity: 0; transform: scale(1.09); }
+}
+
+@keyframes mg-shine {
+  from { transform: translateX(-160%) skewX(-16deg); }
+  to { transform: translateX(340%) skewX(-16deg); }
+}
+
+@keyframes mg-check {
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes mg-tab-pane-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes mg-tab-pill-in {
+  from { opacity: 0; transform: scale(0.86); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes mg-tooltip-top {
+  from { opacity: 0; transform: translate(-50%, calc(-100% + 5px)) scale(0.93); }
+  to { opacity: 1; transform: translate(-50%, -100%) scale(1); }
+}
+
+@keyframes mg-tooltip-bottom {
+  from { opacity: 0; transform: translate(-50%, -5px) scale(0.93); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+@keyframes mg-tooltip-left {
+  from { opacity: 0; transform: translate(calc(-100% + 5px), -50%) scale(0.93); }
+  to { opacity: 1; transform: translate(-100%, -50%) scale(1); }
+}
+
+@keyframes mg-tooltip-right {
+  from { opacity: 0; transform: translate(-5px, -50%) scale(0.93); }
+  to { opacity: 1; transform: translate(0, -50%) scale(1); }
+}
+
+/* ---------- Utility Effects ---------- */
+.mg-burst {
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 2px solid rgba(var(--pc-rgb, 16, 185, 129), 0.85);
+  pointer-events: none;
+  animation: mg-burst 0.7s ease-out forwards;
+}
+
+.mg-shine-clip {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.mg-shine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 45%;
+  left: 0;
+  background: linear-gradient(105deg, transparent 0%, rgba(255, 255, 255, 0.14) 50%, transparent 100%);
+  transform: translateX(-160%) skewX(-16deg);
+  pointer-events: none;
+  animation: mg-shine 0.82s ease-out forwards;
+}
+
+.mg-check-path {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  animation: mg-check 0.4s 0.08s ease-out forwards;
+}
+
+.mg-pop {
+  animation: mg-pop 0.42s var(--ease-spring);
+}
+
+.mg-chip-in {
+  animation: mg-chip-in 0.36s var(--ease-spring) both;
+}
+
+/* ---------- Global Interactive Buttons ---------- */
+.hover-bright {
+  transition:
+    background-color 0.18s var(--ease-out),
+    background 0.18s var(--ease-out),
+    color 0.18s var(--ease-out),
+    border-color 0.18s var(--ease-out),
+    opacity 0.18s ease,
+    transform 0.2s var(--ease-spring),
+    box-shadow 0.22s var(--ease-out);
+}
+.hover-bright:hover {
+  filter: brightness(1.12);
+}
+.hover-bright:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.mg-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+  transition:
+    background-color 0.18s var(--ease-out),
+    color 0.18s var(--ease-out),
+    border-color 0.18s var(--ease-out),
+    transform 0.22s var(--ease-spring),
+    box-shadow 0.2s ease,
+    opacity 0.18s ease;
+}
+.mg-icon-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-main);
+  transform: translateY(-1px);
+}
+.mg-icon-btn:active:not(:disabled) {
+  transform: scale(0.91);
+}
+
+.mg-topbar-btn {
+  position: relative;
+  background: transparent;
+  border: none;
+  color: var(--text-main);
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    background-color 0.16s var(--ease-out),
+    color 0.16s var(--ease-out),
+    transform 0.18s var(--ease-spring);
+}
+.mg-topbar-btn:hover {
+  background: var(--bg-surface-hover);
+}
+.mg-topbar-btn[data-active='true'] {
+  background: var(--bg-surface-hover);
+  color: var(--accent-green);
+}
+.mg-topbar-btn:active {
+  transform: scale(0.94);
+}
+
+.mg-donate-btn {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #4ade80;
+  background: linear-gradient(180deg, rgba(34, 197, 94, 0.18), rgba(34, 197, 94, 0.08));
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  border-radius: 7px;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 0 12px rgba(34, 197, 94, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition:
+    background 0.22s ease,
+    border-color 0.22s ease,
+    box-shadow 0.24s ease,
+    transform 0.22s var(--ease-spring);
+  line-height: 1;
+}
+.mg-donate-btn:hover {
+  background: linear-gradient(180deg, rgba(34, 197, 94, 0.28), rgba(34, 197, 94, 0.14));
+  border-color: rgba(74, 222, 128, 0.65);
+  box-shadow: 0 0 18px rgba(34, 197, 94, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transform: translateY(-1px);
+}
+.mg-donate-btn:hover svg {
+  transform: scale(1.18);
+}
+.mg-donate-btn svg {
+  transition: transform 0.28s var(--ease-spring);
+}
+.mg-donate-btn:active {
+  transform: scale(0.95);
+}
+
+.mg-btn-primary {
+  position: relative;
+  overflow: hidden;
+  transition:
+    filter 0.18s ease,
+    box-shadow 0.24s ease,
+    transform 0.22s var(--ease-spring),
+    background 0.22s ease;
+}
+.mg-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 20px var(--accent-green-glow);
+}
+.mg-btn-primary:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* ---------- Popovers & Dropdowns (enter + exit) ---------- */
+.mg-popover {
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.17s var(--ease-out),
+    transform 0.22s var(--ease-spring);
+}
+.mg-popover[data-origin='top'] {
+  transform-origin: top center;
+  transform: translateY(-6px) scale(0.96);
+}
+.mg-popover[data-origin='top-start'] {
+  transform-origin: top left;
+  transform: translateY(-6px) scale(0.95);
+}
+[dir='rtl'] .mg-popover[data-origin='top-start'] {
+  transform-origin: top right;
+}
+.mg-popover[data-origin='bottom'] {
+  transform-origin: bottom center;
+  transform: translateY(6px) scale(0.95);
+}
+.mg-popover[data-origin='bottom-start'] {
+  transform-origin: bottom left;
+  transform: translateY(8px) scale(0.95);
+}
+[dir='rtl'] .mg-popover[data-origin='bottom-start'] {
+  transform-origin: bottom right;
+}
+.mg-popover[data-state='open'] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+
+/* ---------- Modals & Dialogs (enter + exit) ---------- */
+.mg-modal-backdrop {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s var(--ease-out);
+}
+.mg-modal-backdrop[data-state='open'] {
+  opacity: 1;
+  pointer-events: auto;
+}
+.mg-modal-card {
+  opacity: 0;
+  transform: scale(0.93) translateY(12px);
+  transition:
+    opacity 0.18s var(--ease-out),
+    transform 0.26s var(--ease-spring);
+}
+.mg-modal-backdrop[data-state='open'] .mg-modal-card {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+}
+
+/* ---------- Drawers (Left Sidebar & Right Inspector) ---------- */
+.mg-drawer-left,
+.mg-drawer-right {
+  flex-shrink: 0;
+  overflow: hidden;
+  transition:
+    width 0.24s var(--ease-out),
+    min-width 0.24s var(--ease-out),
+    opacity 0.2s var(--ease-out);
+}
+.mg-drawer-left.is-resizing,
+.mg-drawer-right.is-resizing {
+  transition: none !important;
+}
+.mg-drawer-left-inner {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: relative;
+  transform: translateX(-16px);
+  transition: transform 0.24s var(--ease-out);
+}
+.mg-drawer-left[data-state='open'] .mg-drawer-left-inner {
+  transform: none;
+}
+
+.mg-drawer-right-inner {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+  transform: translateX(16px);
+  transition: transform 0.24s var(--ease-out);
+}
+.mg-drawer-right[data-state='open'] .mg-drawer-right-inner {
+  transform: none;
+}
+.mg-drawer-left.is-resizing .mg-drawer-left-inner,
+.mg-drawer-right.is-resizing .mg-drawer-right-inner {
+  transition: none !important;
+}
+
+.mg-resize-handle {
+  transition: background-color 0.18s ease, opacity 0.18s ease;
+}
+.mg-resize-handle:hover,
+.mg-resize-handle:active {
+  background-color: var(--border-active);
+}
+
+/* ---------- Accordion & Chevron ---------- */
+.mg-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.22s var(--ease-out),
+    opacity 0.18s ease;
+}
+.mg-accordion[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.mg-accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.mg-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.22s var(--ease-spring);
+}
+.mg-chevron[data-open='true'] {
+  transform: rotate(90deg);
+}
+[dir='rtl'] .mg-chevron[data-open='true'] {
+  transform: rotate(-90deg);
+}
+.mg-chevron-down {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.24s var(--ease-spring);
+}
+.mg-chevron-down[data-open='true'] {
+  transform: rotate(180deg);
+}
+
+/* ---------- Reusable Toggle & Segmented (from ModelsSettings) ---------- */
+.mg-toggle {
+  --pc: var(--accent-green);
+  --pc-rgb: 16, 185, 129;
+  position: relative;
+  width: 46px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  cursor: pointer;
+  padding: 0;
+  transition:
+    background 0.3s ease,
+    border-color 0.3s ease,
+    box-shadow 0.3s ease,
+    transform 0.18s var(--ease-spring);
+}
+.mg-toggle:hover:not(:disabled) {
+  border-color: rgba(var(--pc-rgb), 0.45);
+}
+.mg-toggle:active:not(:disabled) {
+  transform: scale(0.95);
+}
+.mg-toggle.on {
+  background: rgba(var(--pc-rgb), 0.26);
+  border-color: rgba(var(--pc-rgb), 0.65);
+  box-shadow: 0 0 14px rgba(var(--pc-rgb), 0.28);
+}
+.mg-toggle-knob {
+  position: absolute;
+  top: 2.5px;
+  left: 3px;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    transform 0.35s var(--ease-spring),
+    background 0.3s ease,
+    box-shadow 0.3s ease;
+}
+.mg-toggle.on .mg-toggle-knob {
+  transform: translateX(20px);
+  background: var(--pc);
+  box-shadow: 0 0 10px rgba(var(--pc-rgb), 0.65);
+}
+.mg-toggle-knob svg {
+  color: var(--bg-surface);
+  opacity: 0;
+  transform: scale(0.4);
+  transition:
+    opacity 0.22s ease 0.08s,
+    transform 0.3s var(--ease-spring) 0.08s;
+}
+.mg-toggle.on .mg-toggle-knob svg {
+  opacity: 1;
+  transform: scale(1);
+}
+.mg-toggle-ping {
+  position: absolute;
+  inset: -2px;
+  border-radius: 999px;
+  border: 2px solid rgba(var(--pc-rgb), 0.8);
+  animation: mg-burst 0.55s ease-out forwards;
+  pointer-events: none;
+}
+
+.mg-seg {
+  --pc: var(--accent-green);
+  --pc-rgb: 16, 185, 129;
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 3px;
+}
+.mg-seg-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / var(--seg-n, 3));
+  border-radius: 7px;
+  background: rgba(var(--pc-rgb), 0.2);
+  border: 1px solid rgba(var(--pc-rgb), 0.55);
+  box-shadow: 0 0 12px rgba(var(--pc-rgb), 0.22);
+  transform: translateX(calc(var(--seg-i, 0) * 100%));
+  transition: transform 0.38s var(--ease-spring), border-color 0.25s ease, background 0.25s ease;
+  pointer-events: none;
+}
+[dir='rtl'] .mg-seg-thumb {
+  left: auto;
+  right: 3px;
+  transform: translateX(calc(var(--seg-i, 0) * -100%));
+}
+.mg-seg button {
+  flex: 1;
+  position: relative;
+  z-index: 1;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  color: var(--text-dim);
+  padding: 5px 8px;
+  border-radius: 7px;
+  white-space: nowrap;
+  transition: color 0.22s ease, transform 0.16s var(--ease-spring);
+}
+.mg-seg button.active {
+  color: var(--pc);
+  font-weight: 800;
+}
+.mg-seg button:hover:not(.active) {
+  color: var(--text-main);
+}
+.mg-seg button:active {
+  transform: scale(0.95);
+}
+
+/* Compact segmented for chat composer toolbar */
+.mg-seg.is-compact {
+  border-radius: 8px;
+  padding: 2px;
+}
+.mg-seg.is-compact .mg-seg-thumb {
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / var(--seg-n, 3));
+  border-radius: 6px;
+}
+[dir='rtl'] .mg-seg.is-compact .mg-seg-thumb {
+  left: auto;
+  right: 2px;
+}
+.mg-seg.is-compact button {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+/* ---------- Thinking Pill in Chat ---------- */
+.mg-think-pill {
+  --pc: var(--accent-green);
+  --pc-rgb: 16, 185, 129;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 4px 9px;
+  border-radius: 9px;
+  cursor: pointer;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  transition:
+    color 0.24s ease,
+    background 0.26s ease,
+    border-color 0.26s ease,
+    box-shadow 0.28s ease,
+    transform 0.2s var(--ease-spring);
+}
+.mg-think-pill:hover {
+  border-color: rgba(var(--pc-rgb), 0.45);
+  color: var(--text-main);
+  transform: translateY(-1px);
+}
+.mg-think-pill:active {
+  transform: scale(0.95);
+}
+.mg-think-pill.is-on {
+  color: var(--pc);
+  background: rgba(var(--pc-rgb), 0.13);
+  border-color: rgba(var(--pc-rgb), 0.5);
+  box-shadow: 0 0 14px rgba(var(--pc-rgb), 0.22);
+}
+.mg-think-pill-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  transition: transform 0.3s var(--ease-spring), background 0.25s ease, box-shadow 0.25s ease;
+}
+.mg-think-pill.is-on .mg-think-pill-dot {
+  background: var(--pc);
+  transform: scale(1.25);
+  box-shadow: 0 0 7px var(--pc);
+}
+
+.mg-think-seg-wrap {
+  --pc: var(--accent-green);
+  --pc-rgb: 16, 185, 129;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 3px 2px 7px;
+  border-radius: 10px;
+  background: rgba(var(--pc-rgb), 0.08);
+  border: 1px solid rgba(var(--pc-rgb), 0.35);
+  box-shadow: 0 0 12px rgba(var(--pc-rgb), 0.12);
+  flex-shrink: 0;
+  transition: border-color 0.24s ease, box-shadow 0.24s ease;
+}
+[dir='rtl'] .mg-think-seg-wrap {
+  padding: 2px 7px 2px 3px;
+}
+.mg-think-seg-wrap:hover {
+  border-color: rgba(var(--pc-rgb), 0.55);
+}
+
+/* ---------- Chat Composer Card ---------- */
+.mg-composer-card {
+  position: relative;
+  transition:
+    border-color 0.24s ease,
+    box-shadow 0.28s var(--ease-out),
+    transform 0.24s var(--ease-spring),
+    background-color 0.22s ease;
+}
+.mg-composer-card:focus-within {
+  border-color: rgba(var(--pc-rgb, 16, 185, 129), 0.52) !important;
+  box-shadow:
+    0 0 0 1px rgba(var(--pc-rgb, 16, 185, 129), 0.22),
+    0 14px 44px var(--shadow-heavy),
+    0 0 28px rgba(var(--pc-rgb, 16, 185, 129), 0.14) !important;
+}
+.mg-composer-card[data-dragging='true'] {
+  border-color: var(--accent-green) !important;
+  transform: scale(1.008);
+  box-shadow: 0 0 0 2px var(--accent-green-dim), 0 16px 46px var(--shadow-heavy) !important;
+}
+
+.mg-composer-enter {
+  animation: mg-card-in 0.48s var(--ease-out) both;
+}
+.mg-hero-repo-enter {
+  animation: mg-hero-repo-in 0.4s var(--ease-out) both;
+}
+.mg-hero-chips-enter {
+  animation: mg-card-in 0.48s 0.09s var(--ease-out) both;
+}
+.mg-hero-hint-enter {
+  animation: mg-fade-in 0.48s 0.16s ease both;
+}
+.mg-inputbar-enter {
+  animation: mg-inputbar-in 0.34s var(--ease-out) both;
+}
+
+/* ---------- Plus & Send Buttons ---------- */
+.mg-plus-btn {
+  transition:
+    transform 0.28s var(--ease-spring),
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease;
+}
+.mg-plus-btn:hover {
+  transform: scale(1.07);
+}
+.mg-plus-btn[data-open='true'] {
+  transform: rotate(45deg);
+}
+.mg-plus-btn:active {
+  transform: scale(0.92);
+}
+
+.mg-send-btn {
+  position: relative;
+  transition:
+    background 0.22s ease,
+    color 0.22s ease,
+    transform 0.24s var(--ease-spring),
+    box-shadow 0.24s ease;
+}
+.mg-send-btn[data-active='true'] {
+  box-shadow: 0 3px 12px var(--accent-green-glow);
+}
+.mg-send-btn[data-active='true']:hover {
+  transform: scale(1.09);
+  box-shadow: 0 5px 16px var(--accent-green-glow);
+}
+.mg-send-btn:active:not(:disabled) {
+  transform: scale(0.9);
+}
+
+/* ---------- Provider Rows in Chat Model Dock ---------- */
+.mg-provider-row {
+  --pc: var(--accent-green);
+  --pc-rgb: 16, 185, 129;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  transition:
+    border-color 0.24s ease,
+    background 0.26s ease,
+    box-shadow 0.26s ease,
+    transform 0.2s var(--ease-spring),
+    opacity 0.2s ease;
+  animation: mg-card-in 0.3s var(--ease-out) both;
+}
+.mg-provider-row:hover:not(.is-locked) {
+  border-color: rgba(var(--pc-rgb), 0.42);
+  transform: translateY(-1px);
+}
+.mg-provider-row:active:not(.is-locked) {
+  transform: scale(0.985);
+}
+.mg-provider-row.is-active {
+  border-color: rgba(var(--pc-rgb), 0.58);
+  background: linear-gradient(145deg, rgba(var(--pc-rgb), 0.12) 0%, var(--bg-card) 68%);
+  box-shadow: 0 0 0 1px rgba(var(--pc-rgb), 0.18), 0 6px 18px rgba(var(--pc-rgb), 0.1);
+}
+.mg-provider-logo-box {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(var(--pc-rgb), 0.1);
+  border: 1px solid rgba(var(--pc-rgb), 0.24);
+  color: var(--pc);
+  flex-shrink: 0;
+  transition: transform 0.3s var(--ease-spring), background 0.25s ease, border-color 0.25s ease;
+}
+.mg-provider-row.is-active .mg-provider-logo-box {
+  background: rgba(var(--pc-rgb), 0.16);
+  border-color: rgba(var(--pc-rgb), 0.5);
+  transform: scale(1.04);
+}
+
+.mg-model-pill {
+  --pc: var(--accent-green);
+  --pc-rgb: 16, 185, 129;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-main);
+  font-weight: 700;
+  font-size: 11px;
+  padding: 3px 10px 3px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    border-color 0.24s ease,
+    background 0.24s ease,
+    box-shadow 0.24s ease,
+    transform 0.2s var(--ease-spring);
+}
+.mg-model-pill:hover {
+  border-color: rgba(var(--pc-rgb), 0.45);
+  box-shadow: 0 2px 12px rgba(var(--pc-rgb), 0.16);
+  transform: translateY(-1px);
+}
+.mg-model-pill:active {
+  transform: scale(0.95);
+}
+
+/* ---------- Inspector Tabs & Settings Views ---------- */
+.mg-tab-pill {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 11.5px;
+  border: 1px solid transparent;
+  flex-shrink: 0;
+  max-width: 150px;
+  animation: mg-tab-pill-in 0.24s var(--ease-spring) both;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    transform 0.18s var(--ease-spring);
+}
+.mg-tab-pill:hover {
+  background: var(--bg-surface-hover);
+}
+.mg-tab-pill[data-active='true'] {
+  color: var(--text-main);
+  font-weight: 700;
+  background: var(--bg-surface-hover);
+  border-color: var(--border-subtle);
+}
+.mg-tab-pill[data-active='true']::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent-green);
+  animation: mg-fade-in 0.22s ease;
+}
+.mg-tab-pane {
+  animation: mg-tab-pane-in 0.24s var(--ease-out) both;
+}
+.mg-tab-pane-fade {
+  animation: mg-fade-in 0.2s ease both;
+}
+
+.mg-card-in {
+  animation: mg-card-in 0.34s var(--ease-out) both;
+}
+
+.mg-msg-in {
+  animation: mg-msg-in 0.28s var(--ease-out) both;
+}
+
+/* ---------- Sidebar Session Rows ---------- */
+.mg-session-row {
+  position: relative;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s var(--ease-spring);
+}
+.mg-session-row:hover {
+  background: var(--bg-surface-hover);
+}
+.mg-session-row:active {
+  transform: scale(0.98);
+}
+.mg-session-row[data-active='true'] {
+  background: var(--accent-green-dim);
+  color: var(--accent-green);
+}
+.mg-session-row[data-active='true']::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--accent-green);
+  animation: mg-pop 0.3s var(--ease-spring);
+}
+
+/* ---------- Settings Overlay & Theme Cards ---------- */
+.mg-settings-layer {
+  opacity: 0;
+  transform: scale(0.985) translateY(8px);
+  pointer-events: none;
+  transition:
+    opacity 0.22s var(--ease-out),
+    transform 0.24s var(--ease-out);
+}
+.mg-settings-layer[data-state='open'] {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+.mg-settings-nav {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 12.5px;
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s var(--ease-spring);
+}
+.mg-settings-nav:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-main);
+}
+[data-theme='light'] .mg-settings-nav:hover {
+  background: rgba(15, 23, 20, 0.05);
+}
+.mg-settings-nav:active {
+  transform: scale(0.98);
+}
+.mg-settings-nav[data-active='true'] {
+  background: var(--accent-green-dim);
+  color: var(--accent-green);
+  font-weight: 700;
+}
+
+.mg-card {
+  --pc: var(--accent-green);
+  --pc-rgb: 16, 185, 129;
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition:
+    border-color 0.25s ease,
+    box-shadow 0.3s ease,
+    transform 0.22s var(--ease-spring);
+}
+.mg-card:hover {
+  border-color: rgba(var(--pc-rgb), 0.48);
+  transform: translateY(-2px);
+}
+.mg-card:active {
+  transform: scale(0.985);
+}
+.mg-card.is-selected {
+  border-color: rgba(var(--pc-rgb), 0.72);
+  box-shadow: 0 0 0 1px rgba(var(--pc-rgb), 0.25), 0 10px 28px rgba(var(--pc-rgb), 0.14);
+}
+.mg-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9px;
+  font-weight: 800;
+  color: var(--pc);
+  background: rgba(var(--pc-rgb), 0.14);
+  border: 1px solid rgba(var(--pc-rgb), 0.45);
+  padding: 2px 7px;
+  border-radius: 999px;
+  animation: mg-chip-in 0.38s var(--ease-spring) both;
+}
+
+/* ---------- Settings Card List Entrance ---------- */
+.mg-settings-panel-box {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  overflow: hidden;
+  animation: mg-card-in 0.36s var(--ease-out) both;
+}
+
+.mg-search-box {
+  transition: border-color 0.2s ease, box-shadow 0.24s ease, background-color 0.2s ease;
+}
+.mg-search-box:focus-within {
+  border-color: var(--border-active) !important;
+  box-shadow: 0 0 0 1px var(--accent-green-dim);
+}
+
+/* ---------- Reduced Motion Accessibility ---------- */
+/* ---------- Context Menu ---------- */
+.mg-ctx-menu {
+ position: fixed;
+ z-index: 100050;
+ min-width: 196px;
+ max-width: 280px;
+ background: var(--bg-popover);
+ border: 1px solid var(--border-subtle);
+ border-radius: 10px;
+ box-shadow: 0 14px 38px var(--shadow-heavy);
+ padding: 5px;
+ display: flex;
+ flex-direction: column;
+ gap: 1px;
+ user-select: none;
+ animation: mg-ctx-in 0.14s var(--ease-out) both;
+}
+
+@keyframes mg-ctx-in {
+ from { opacity: 0; transform: scale(0.96); }
+ to { opacity: 1; transform: scale(1); }
+}
+
+.mg-ctx-item {
+ display: flex;
+ align-items: center;
+ justify-content: space-between;
+ gap: 18px;
+ width: 100%;
+ background: transparent;
+ border: none;
+ padding: 6px 10px;
+ font-size: 12px;
+ font-weight: 500;
+ font-family: inherit;
+ color: var(--text-main);
+ border-radius: 6px;
+ cursor: pointer;
+ text-align: start;
+ transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.mg-ctx-item:hover:not(:disabled) {
+ background: var(--bg-surface-hover);
+ color: var(--text-main);
+}
+
+.mg-ctx-item:active:not(:disabled) {
+ transform: scale(0.985);
+}
+
+.mg-ctx-item:disabled {
+ color: var(--text-dim);
+ opacity: 0.45;
+ cursor: default;
+}
+
+.mg-ctx-divider {
+ height: 1px;
+ background: var(--border-subtle);
+ margin: 4px 4px;
+}
+
+.mg-updater-spin {
+  animation: magnumSpin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

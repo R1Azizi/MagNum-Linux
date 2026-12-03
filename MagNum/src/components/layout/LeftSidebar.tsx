@@ -108,7 +108,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   return (
-    <aside className="workspace-drawer" aria-label="Chats and workspaces" style={{
+    <aside className="workspace-drawer mg-tab-pane" aria-label="Chats and workspaces" style={{
       '--drawer-width': `${width}px`, background: 'var(--bg-primary)',
       borderRight: '1px solid var(--border-subtle)',
       display: 'flex', flexDirection: 'column', justifyContent: 'space-between'
@@ -187,7 +187,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       <div
                         key={s.id}
                         onClick={() => onLoadSession(s.id)}
-                        className="session-row hover-bright"
+                        className="session-row hover-bright mg-session-row"
+                        data-active={currentSessionId === s.id ? 'true' : 'false'}
                         style={{
                           padding: '5px 8px', borderRadius: 6, cursor: 'pointer',
                           background: currentSessionId === s.id ? 'var(--accent-green-dim)' : 'transparent',

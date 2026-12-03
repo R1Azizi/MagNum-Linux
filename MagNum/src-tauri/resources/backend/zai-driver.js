@@ -1063,7 +1063,9 @@ try {
                 }
               }
               const codeStr = (pre.innerText || pre.textContent || '').trim();
-              const fenced = document.createTextNode('\n```' + lang + '\n' + codeStr + '\n```\n');
+              const maxRun = (codeStr.match(/`+/g) || []).reduce((m, r) => Math.max(m, r.length), 2);
+              const fence = '`'.repeat(Math.max(3, maxRun + 1));
+              const fenced = document.createTextNode('\n' + fence + lang + '\n' + codeStr + '\n' + fence + '\n');
               if (card.parentNode) card.parentNode.replaceChild(fenced, card);
             }
 
@@ -1337,16 +1339,20 @@ try {
 
       for (const btnSel of ['#sidebar-new-chat-button', '#new-chat-button']) {
         const loc = this.page.locator(btnSel).first();
-        if (await loc.isVisible({ timeout: 500 }).catch(() => false)) {
+        if (await loc.isVisible({ timeout: 400 }).catch(() => false)) {
           await this.humanClick(loc);
-          await this.page.waitForTimeout(700);
-          const cleared = await this.page.evaluate(() => {
-            return !/\/c\//i.test(location.pathname) &&
-              document.querySelectorAll('#messages-container .chat-assistant, #messages-container .user-message').length === 0;
-          }).catch(() => false);
-          if (cleared) {
-            this.resetChat();
-            return true;
+          const deadline = Date.now() + 1500;
+          while (Date.now() < deadline) {
+            const cleared = await this.page.evaluate(compSel => {
+              const input = document.querySelector(compSel);
+              return location.pathname === '/' && input && !input.value.trim() &&
+                document.querySelectorAll('#messages-container .chat-assistant, #messages-container .user-message').length === 0;
+            }, COMPOSER_SEL).catch(() => false);
+            if (cleared) {
+              this.resetChat();
+              return true;
+            }
+            await this.page.waitForTimeout(80);
           }
         }
       }

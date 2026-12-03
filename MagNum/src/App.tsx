@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ModelProvider, RightPanelTab } from './types';
 import { ChatGptMemoryModalHost, maybeShowChatGptMemoryNotice } from './components/modals/ChatGptMemoryModal';
@@ -20,6 +20,8 @@ import { UpdateGate } from './components/update/UpdateGate';
 import { ImageViewerHost } from './components/shared/ImageViewer';
 import { FolderPickerModal } from './components/shared/FolderPickerModal';
 import { isAndroid } from './utils/platform';
+import { ContextMenuHost } from './components/modals/ContextMenuHost';
+import { buildFileResolver, FileResolverContext } from './utils/markdown';
 import { getProviderDisplayName } from './utils/providerLimits';
 
 import './App.css';
@@ -294,10 +296,18 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
 
 
 
+  const resolveFile = useMemo(() => buildFileResolver(fileTree), [fileTree]);
+  const openChatFile = (name: string) => {
+    if (isAndroid) openAndroidPreview(name);
+    else sendAction('open_chat_file', { filename: name });
+    openRightTab('files');
+  };
+
   const drawerOpen = compactLayout && (isSidebarOpen || rightPanelTab !== null);
 
   return (
     <UpdateGate>
+    <FileResolverContext.Provider value={resolveFile}>
     <div className={`app-shell${compactLayout ? ' app-shell--compact' : ''}`}>
       
 <TopMenuBar
@@ -425,10 +435,12 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
                 onSelectProvider={setSelectedProvider}
                 geminiThinking={geminiThinking}
                 onCycleThinking={cycleGeminiThinking}
+                onSelectGeminiThinking={setGeminiThinking}
                 chatgptThink={chatgptThink}
                 onToggleChatgptThink={() => setChatgptThink(!chatgptThink)}
                 zaiThinking={zaiThinking}
                 onCycleZaiThinking={cycleZaiThinking}
+                onSelectZaiThinking={setZaiThinking}
                 providers={providersStatus}
                 onShowProvider={(p) => sendAction('show_provider_browser', { provider: p })}
                 onHideProvider={(p) => sendAction('hide_provider_browser', { provider: p })}
@@ -489,10 +501,12 @@ isRunning={isRunning}
                         /> : undefined}
                         geminiThinking={geminiThinking}
                         onCycleThinking={cycleGeminiThinking}
+                onSelectGeminiThinking={setGeminiThinking}
                         chatgptThink={chatgptThink}
                         onToggleChatgptThink={() => setChatgptThink(!chatgptThink)}
                         zaiThinking={zaiThinking}
                         onCycleZaiThinking={cycleZaiThinking}
+                onSelectZaiThinking={setZaiThinking}
                         onToggleDeepThink={() => setDeepThink(!isDeepThink)}
                         onSend={(text, attachments) => sendPrompt(text, autoApplyPatch, [], ignoredPatterns, attachments, null, !requireCommandApproval)}
                         onStop={() => sendAction('stop_task', { runId })}
@@ -566,7 +580,7 @@ isRunning={isRunning}
         </div>
 
         {isSettingsOpen && (
-          <div className="settings-overlay" role="dialog" aria-label={t.filterSettings} ref={settingsOverlay}>
+          <div className="settings-overlay mg-fade-in" role="dialog" aria-label={t.filterSettings} ref={settingsOverlay}>
             <SettingsView
               compact={compactLayout}
               defaultProvider={defaultProvider}
@@ -609,6 +623,14 @@ isRunning={isRunning}
       <AppDialogHost lang={language} />
       {!isAndroid && <ChatGptMemoryModalHost lang={language} />}
       <ImageViewerHost lang={language} />
+      <ContextMenuHost
+        lang={language}
+        activeWorkspace={isAndroid ? '' : activeWorkspace}
+        isNewChat={isSettingsOpen || !currentSessionId}
+        onOpenFile={openChatFile}
+        onRevealInExplorer={isAndroid ? undefined : name => sendAction('reveal_in_explorer', { filename: name })}
+        getMessageText={id => messages.find(message => String(message.id) === id)?.text || ''}
+      />
       {!isAndroid && <FolderPickerModal
         open={folderPickerOpen}
         notice={folderPickerNotice}
@@ -618,6 +640,7 @@ isRunning={isRunning}
         lang={language}
       />}
     </div>
+    </FileResolverContext.Provider>
     </UpdateGate>
   );
 }

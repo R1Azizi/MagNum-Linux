@@ -1942,7 +1942,7 @@ function clearStagingState(provider) {
   st.entries.clear();
 }
 function stagedFileLabel(provider, entry) {
-  return provider === 'zai' ? path.basename(entry.path) : entry.name;
+  return provider === 'zai' || provider === 'chatgpt' ? path.basename(entry.path) : entry.name;
 }
 
 async function clearProviderStaging(provider, { cleanPage = true } = {}) {
@@ -2016,6 +2016,20 @@ function attachRunToSession(run, sessionId) {
   sessionStore.attachRun(run.id, sessionId);
   run.sessionId = sessionId;
   activityChanged(run);
+}
+
+async function workspaceFile(workspace, filename) {
+  if (typeof filename !== 'string' || !filename || path.isAbsolute(filename)) return null;
+  try {
+    const root = await fs.realpath(workspace);
+    const resolved = await fs.realpath(path.resolve(root, filename));
+    const relative = path.relative(root, resolved);
+    if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null;
+    const stat = await fs.stat(resolved);
+    return stat.isFile() ? { resolved, size: stat.size } : null;
+  } catch {
+    return null;
+  }
 }
 
 async function executePrompt(data, run) {
@@ -2169,7 +2183,7 @@ async function executePrompt(data, run) {
   };
   const isSendTarget = () => page === providerPage(provider) && !page.isClosed() && (conversationUrl
     ? sameConversation(provider, conversationUrl, page.url())
-    : isNewPage(provider, page.url()) || (provider === 'zai' && Boolean(driver?.getConversationCandidate())));
+    : isNewPage(provider, page.url()) || sameConversation(provider, driver?.getConversationCandidate?.(), page.url()));
   const assertSendTarget = () => {
     run.signal.throwIfAborted();
     if (isSendTarget()) return;
@@ -2229,25 +2243,22 @@ async function executePrompt(data, run) {
           toUpload.push(targetPath);
         }
       }
+      await clearProviderStaging(provider);
       run.signal.throwIfAborted();
+      assertSendTarget();
       if (toUpload.length > 0) {
         try {
           await driver.uploadFiles(toUpload);
           logTerminal(`Uploaded ${toUpload.length} attachment(s) to ${provider}`, 'sys');
-        } catch (e) { console.warn('attachment upload at send failed:', e && e.message); }
+        } catch (e) {
+          if (provider === 'chatgpt') throw e;
+          console.warn('attachment upload at send failed:', e && e.message);
+        }
       } else if (attachmentMeta.length > 0) {
         logTerminal(`Using ${attachmentMeta.length} pre-staged attachment(s) — instant send ⚡`, 'sys');
       }
     } else {
-      // No files but staged chips remain → clear so they aren't sent by mistake
-      const leftovers = Array.from(staging[provider].entries.values()).filter(e => e.uploaded);
-      if (leftovers.length) {
-        const drv = makeDriver(provider);
-        if (drv && typeof drv.clearStagedMedia === 'function') {
-          try { await drv.clearStagedMedia(leftovers.map(e => stagedFileLabel(provider, e))); } catch {}
-        }
-      }
-      clearStagingState(provider);
+      await clearProviderStaging(provider);
     }
 
     if (provider === 'deepseek' && typeof data.deepThink === 'boolean') {
@@ -2703,6 +2714,20 @@ wss.on('connection', (ws) => {
       }
     }
 
+    if (data.action === 'open_chat_file' || data.action === 'reveal_in_explorer') {
+      const tools = currentTools;
+      if (!tools) return;
+      const file = await workspaceFile(tools.workspaceDir, data.filename);
+      if (!file || tools !== currentTools) return;
+      if (data.action === 'reveal_in_explorer') {
+        platform.revealInFileManager(file.resolved, { select: true });
+      } else {
+        const content = file.size > 2 * 1024 * 1024 ? '[File is too large to preview.]' : await fs.readFile(file.resolved, 'utf8');
+        if (tools === currentTools) ws.send(JSON.stringify({ event: 'file_content', filename: data.filename, content }));
+      }
+      return;
+    }
+
     if (data.action === 'read_file') {
       if (!currentTools) return;
       const res = await currentTools.readMultipleFiles([data.filename]);
@@ -2839,9 +2864,14 @@ wss.on('connection', (ws) => {
         reply('session_access', { sessionId: data.sessionId, status: 'missing', detail: 'This chat is no longer in MagNum’s local history.' });
         return;
       }
-      if (currentSessionId !== (session?.id || null)) await clearProviderStaging(provider);
+      const previousSession = currentSessionId && sessionStore.loadSession(currentSessionId);
+      const providersToClear = !session ? Object.keys(staging) : currentSessionId !== session.id
+        ? [...new Set([previousSession?.provider, provider].filter(Boolean))] : [];
+      await Promise.all(providersToClear.map(name => enqueueStaging(name, () => clearProviderStaging(name))));
+      if (generation !== navigationGeneration) return;
       currentSessionId = session?.id || null;
       if (session) reply('session_loaded', { session });
+      else reply('chat_reset', { sessions: sessionStore.getSessions() });
       let status = 'ready';
       let detail;
       try {
@@ -2854,7 +2884,6 @@ wss.on('connection', (ws) => {
         if (session) status = await savedAccess(session);
         if (generation !== navigationGeneration) return;
         if (!session && status === 'ready') {
-          await clearProviderStaging(provider);
           const opened = await makeDriver(provider).startNewChat();
           const page = providerPage(provider);
           status = diagnosisStatus(await diagnoses[provider](page));
@@ -2872,22 +2901,23 @@ wss.on('connection', (ws) => {
         status = providerPage(provider) && !providerPage(provider).isClosed() ? 'temporary' : 'disconnected';
         detail = error.message;
       }
-      if (!session) reply('chat_reset', { sessions: sessionStore.getSessions() });
       reply('session_access', { sessionId: session?.id || null, status, detail });
       return;
     }
 
-    if (data.action === 'stage_attachments') {
+    if (data.action === 'stage_attachments' || data.action === 'unstage_attachment') {
       const provider = normalizeProvider(data.provider);
-      const atts = Array.isArray(data.attachments) ? data.attachments.slice(0, MAX_PROMPT_ATTACHMENTS) : [];
-      for (const att of atts) {
-        await enqueueStaging(provider, () => stageOneAttachment(provider, att));
-      }
-    }
-
-    if (data.action === 'unstage_attachment') {
-      const provider = normalizeProvider(data.provider);
-      if (data.id) await enqueueStaging(provider, () => unstageOne(provider, String(data.id)));
+      // Attachment requests already hold a place in the shared runtime queue.
+      if (generation !== navigationGeneration) return;
+      await enqueueStaging(provider, async () => {
+        if (data.action === 'unstage_attachment') {
+          if (data.id) await unstageOne(provider, String(data.id));
+        } else {
+          const attachments = Array.isArray(data.attachments) ? data.attachments.slice(0, MAX_PROMPT_ATTACHMENTS) : [];
+          for (const attachment of attachments) await stageOneAttachment(provider, attachment);
+        }
+      });
+      return;
     }
 
      if (data.action === 'load_older_messages') {

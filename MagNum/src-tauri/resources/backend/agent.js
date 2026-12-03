@@ -13,11 +13,7 @@ STRICT OUTPUT RULE (APPLIES TO EVERY TURN, INCLUDING GREETINGS):
 
 JSON FORMAT:
 \`\`\`json
-{
-  "thought": "Brief action purpose in English. No chain-of-thought.",
-  "action": "ACTION_NAME",
-  "params": { ... }
-}
+{"thought": "Inspect target file", "action": "read_files", "params": {"files": ["handlers/ai.js"]}}
 \`\`\`
 
 ## ⚡ CRITICAL RULES (SPEED & USER-DIRECTED TASKS)
@@ -338,14 +334,20 @@ function extractSafeLiveStream(text) {
     liveThought = unescapePartial(thoughtMatch[1]);
   }
 
-  const hasJsonBlock = clean.includes('```json') || clean.includes('```') || clean.startsWith('{') || clean.includes('"action"');
+  const hasJsonBlock =
+    clean.includes('```json') ||
+    clean.includes('```') ||
+    clean.startsWith('{') ||
+    clean.includes('"action"') ||
+    /\{\s*["«“](?:thought|action)["»”]\s*:/i.test(clean);
 
   let prose = '';
   if (!hasJsonBlock) {
     prose = clean;
   } else {
-    const beforeBlock = clean.split('```')[0].trim();
-    if (beforeBlock && !beforeBlock.startsWith('{') && !beforeBlock.includes('"action"')) {
+    const cutIdx = clean.search(/```|\{\s*["«“](?:thought|action)["»”]\s*:/i);
+    const beforeBlock = (cutIdx >= 0 ? clean.slice(0, cutIdx) : clean.split('```')[0]).trim();
+    if (beforeBlock && !beforeBlock.startsWith('{') && !beforeBlock.includes('"action"') && !beforeBlock.includes('"thought"')) {
       prose = beforeBlock;
     }
   }
@@ -518,7 +520,7 @@ function taskReminderBlock(task) {
   return `\n=== ACTIVE USER TASK (do NOT call "finish" until completed) ===\n${body}\n=== END TASK ===\n`;
 }
 
-const CONFUSED_FINISH_RE = /not (yet )?(been )?(specified|provided|given|shared|attached|uploaded)|no (task|change|request|files?)|don't have access|do not have access|no access to|unable to access|i (cannot|can't) (access|see|read|edit|modify)|haven't been shared|please (provide|specify|share|upload|paste|send)|paste the|share the|upload|my (own )?(environment|sandbox)|local (workspace|files|filesystem)|بارگذاری|آپلود|دسترسی ندارم|دسترسی به فایل|در دسترس نیست|مشخص نشده|درخواستی مشخص|در محیط من|وجود ندارد|فایلی ارسال نشده|فایلی پیوست نشده|کد.*بفرستید|محتوای.*بفرستید|فایل.*بفرستید|لطفاً.*(بگویید|مشخص کنید|بارگذاری|ارسال کنید|بفرستید|قرار دهید)/i;
+const CONFUSED_FINISH_RE = /not (?:yet )?(?:been )?(?:provided|shared|attached|uploaded)|no (?:task|request) (?:was |has been )?(?:provided|specified|given)|don't have access|do not have access|no access to (?:your |the )?(?:local )?(?:files|workspace|filesystem|pc|directory)|unable to access (?:your |the )?(?:files|workspace|filesystem)|i (?:cannot|can't) (?:access|see|read|edit|modify) (?:your |the )?(?:local )?(?:files|workspace|filesystem|directory)|haven't been (?:shared|provided)|please (?:provide|share|upload|paste|send) (?:the |your )?(?:file|files|code|project|content|workspace)|in my (?:own )?(?:environment|sandbox)|دسترسی (?:به فایل(?:‌ها)? )?ندارم|به فایل‌های (?:پروژه|شما|سیستم) دسترسی ندارم|امکان دسترسی به (?:فایل|سیستم) ندارم|فایلی (?:ارسال|پیوست|بارگذاری|آپلود) نشده|لطفاً (?:فایل|کد|محتوا|پروژه).*?(?:بارگذاری|آپلود|ارسال|بفرستید|قرار دهید)/i;
 
 function describeRead(chunks) {
   const segments = chunks[0].segments || [];
@@ -550,6 +552,7 @@ class CodingAgent {
     this.turnsExecuted = 0;
     this.readsDelivered = 0;
     this.mutationsApplied = 0;
+    this.commandsExecuted = 0;
     this.prematureFinishRetries = 0;
     this.lang = 'en';
   }
@@ -626,59 +629,39 @@ class CodingAgent {
       .replace(/^(?:json|Copy|Download|CopyCode)\s*(?=[\{\`])/i, '')
       .trim();
 
-    const tryAllJson = (src) => {
-      const allBlocks = [...src.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi)];
-      let blockMatch = null;
-      for (let i = allBlocks.length - 1; i >= 0; i--) {
-        if (/["«“]action["»”]\s*:/i.test(allBlocks[i][1])) {
-          blockMatch = allBlocks[i];
-          break;
-        }
+    const isSensitive = action => ['patch_file', 'create_file', 'execute_command'].includes(action);
+    const parse = (candidate, fenced, wholeObject = false) => {
+      if (!candidate) return null;
+      let value;
+      try {
+        value = JSON.parse(candidate);
+      } catch {
+        value = tryParseJsonCandidate(candidate);
+        if (isSensitive(value?.action)) return null;
       }
-      if (!blockMatch && allBlocks.length) blockMatch = allBlocks[allBlocks.length - 1];
-
-      if (blockMatch) {
-        const parsed = tryParseJsonCandidate(blockMatch[1].trim());
-        if (parsed) return parsed;
-
-        const braceIdx = src.indexOf('{', blockMatch.index);
-        if (braceIdx !== -1) {
-          const balanced = extractBalancedJson(src, braceIdx);
-          const parsedBal = tryParseJsonCandidate(balanced);
-          if (parsedBal) return parsedBal;
-        }
-      }
-
-      let idx = src.indexOf('{');
-      let tries = 0;
-      while (idx !== -1 && tries++ < 8) {
-        const balanced = extractBalancedJson(src, idx);
-        const parsedBal = tryParseJsonCandidate(balanced);
-        if (parsedBal && parsedBal.action) return parsedBal;
-        idx = src.indexOf('{', idx + 1);
-      }
-
-      const firstBrace = src.indexOf('{');
-      const lastBrace = src.lastIndexOf('}');
-      if (firstBrace !== -1 && lastBrace > firstBrace) {
-        const parsedSlice = tryParseJsonCandidate(src.slice(firstBrace, lastBrace + 1));
-        if (parsedSlice) return parsedSlice;
-      }
-
-      return null;
+      if (!value || typeof value.action !== 'string' || (isSensitive(value.action) && !fenced && !wholeObject)) return null;
+      return { ...value, _fromFence: fenced };
     };
 
-    const direct = tryAllJson(cleanText);
+    const direct = parse(cleanText, false, true);
     if (direct) return direct;
 
-    if (looksLikeSmartQuotedJson(cleanText) || /"action"\s*:/.test(cleanText)) {
-      const normalized = normalizeSmartQuotesInJson(cleanText);
-      const fromNorm = tryAllJson(normalized);
-      if (fromNorm) return fromNorm;
-      return this.fallbackExtractAction(normalized);
+    // Match complete fence lines first so backticks in a JSON string do
+    // not end the block. Keep single-line fences for existing providers.
+    const blocks = [...cleanText.matchAll(/(?:^|\n)[ \t]*(`{3,})(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\1(?=[ \t]*(?:\r?\n|$))/gi)];
+    for (const block of blocks.length ? blocks.reverse() : [...cleanText.matchAll(/(`{3,})(?:json)?[ \t]*([^\r\n]*?)[ \t]*\1(?!`)/gi)].reverse()) {
+      const decision = parse(block[2].trim(), true);
+      if (decision) return decision;
     }
 
-    return this.fallbackExtractAction(cleanText);
+    let start = cleanText.indexOf('{');
+    for (let tries = 0; start !== -1 && tries < 8; tries++) {
+      const decision = parse(extractBalancedJson(cleanText, start), false);
+      if (decision) return decision;
+      start = cleanText.indexOf('{', start + 1);
+    }
+    const fallback = this.fallbackExtractAction(normalizeSmartQuotesInJson(cleanText));
+    return fallback && !isSensitive(fallback.action) ? { ...fallback, _fromFence: false } : null;
   }
 
   fallbackExtractAction(text) {
@@ -879,6 +862,7 @@ class CodingAgent {
     this.turnsExecuted = 0;
     this.readsDelivered = 0;
     this.mutationsApplied = 0;
+    this.commandsExecuted = 0;
     this.prematureFinishRetries = 0;
     this.lang = options.lang === 'fa' ? 'fa' : 'en';
     if (this.driver) this.driver.lang = this.lang;
@@ -900,6 +884,7 @@ class CodingAgent {
     let lastListSignature = null;
     let consecutiveFormatRetries = 0;
     let consecutiveMalformedRetries = 0;
+    let consecutiveUnfencedEditRetries = 0;
 
     const isFirstMessage = (options.isFirstMessage !== undefined)
       ? Boolean(options.isFirstMessage)
@@ -947,7 +932,7 @@ ${task}
 IMPORTANT REMINDER FOR THIS FIRST TURN:
 - You have NO internal/local files inside your chat environment. Do NOT look inside yourself for files and do NOT say you cannot access them.
 - Outputting ONE valid \`\`\`json block IS YOUR ONLY WAY to use tools. MagNum executes your JSON on the user's PC and returns "TOOL RESULT:" in the next turn.
-- Reply ONLY with ONE \`\`\`json block (no text outside it): use "read_files" or "search_code" if this task involves project files, or "finish" directly only for simple greetings/general replies.`;
+- MANDATORY FORMAT: Start your reply on line 1 with \`\`\`json and end on the last line with \`\`\` (NOTHING outside it). NEVER output unwrapped plain-text JSON. Use \`\`\`\`json if your JSON contains \`\`\`.`;
 
       console.log(`📤 Sending system prompt + task to ${P}...`);
       this.emit('agent_status', { text: this.L().statusSending(P) });
@@ -962,7 +947,7 @@ IMPORTANT REMINDER FOR THIS FIRST TURN:
       initialMessage = `${modeInstructions}NEW USER TASK:
 ${task}
 ${treeSection}
-Reply ONLY with ONE \`\`\`json block (no text outside it). Outputting JSON IS your ONLY way to use tools on the user's PC (use "read_files" / "search_code" to inspect workspace files, or "finish" directly only for simple greetings/general replies).`;
+MANDATORY FORMAT: Reply ONLY with ONE fenced \`\`\`json code block (first line MUST be \`\`\`json, last line MUST be \`\`\`, nothing outside it; use \`\`\`\`json if your strings contain \`\`\`). NEVER output unwrapped plain-text JSON.`;
       console.log('📤 Sending FOLLOW-UP task only (system prompt already in context)...');
       this.emit('agent_status', { text: this.L().statusSendingFollowup(P) });
     }
@@ -1021,6 +1006,7 @@ Reply ONLY with ONE \`\`\`json block (no text outside it). Outputting JSON IS yo
           if (!this.isStopped) this.driver.assertSendTarget?.();
           break;
         } catch (waitErr) {
+          if (this.isStopped) break;
           if (waitErr.code === 'NO_NEW_RESPONSE' || (waitErr.message && waitErr.message.includes('NO_NEW_RESPONSE'))) {
             console.warn('⚠️ Stale-answer protection: no new model response detected — stopping safely.');
             noNewStop = true;
@@ -1140,8 +1126,8 @@ Reply ONLY with ONE \`\`\`json block (no text outside it). Outputting JSON IS yo
         if (this.isStopped) break;
 
          const formatRetryMsg =
-           `Your last reply was plain text instead of a \`\`\`json block.\n` +
-           `CRITICAL: Every response (including greetings and the first turn) MUST be ONLY ONE valid \`\`\`json block with NO text outside it.\n` +
+           `Your last reply was plain text or unwrapped instead of a fenced \`\`\`json code block.\n` +
+           `MANDATORY FORMAT (EVERY TURN): Line 1 MUST be \`\`\`json (or \`\`\`\`json if your JSON contains \`\`\`) and the last line MUST be the matching closing fence, with NOTHING outside it. NEVER output raw/plain-text JSON.\n` +
            `Use ONLY standard ASCII double quotes (") — NEVER use « » or “ ” in JSON.\n` +
            `You have NO internal access to files — outputting a \`\`\`json action block IS your ONLY way to use tools on the user's workspace.\n` +
           (this.taskIsChange
@@ -1160,17 +1146,46 @@ Reply ONLY with ONE \`\`\`json block (no text outside it). Outputting JSON IS yo
       console.log(`\n💭 Thought: ${fullThought || 'Processing...'}`);
       console.log(`⚡ Action: [${decision.action}]`);
 
+      if ((decision.action === 'patch_file' || decision.action === 'create_file') && decision._fromFence === false) {
+        if (consecutiveUnfencedEditRetries < 2) {
+          consecutiveUnfencedEditRetries++;
+          console.warn(`⚠️ ${decision.action} was output as plain text without a code fence (Markdown strips backticks/backslashes). Requesting fenced resend (${consecutiveUnfencedEditRetries}/2)...`);
+          this.emit('agent_status', { text: this.L().statusMalformedRetry });
+          await this.randomDelay(1200, 2200, 'Fence Enforcement');
+          if (this.isStopped) break;
+          const fenceRetryMsg =
+            `REJECTED: Your "${decision.action}" JSON was sent as plain text instead of inside a fenced \`\`\`json code block.\n` +
+            `When JSON is outside a code fence, Markdown strips backticks (\`), halves backslashes (\\\\), and unescapes quotes ("), which corrupts code edits. NO files were modified.\n` +
+            `Resend your "${decision.action}" inside ONE fenced code block:\n` +
+            `- Line 1 MUST be \`\`\`json and the last line MUST be \`\`\` (NOTHING outside it).\n` +
+            `- Because code files may contain triple backticks (\`\`\`), wrap the outer block with FOUR backticks (\`\`\`\`json on line 1 and \`\`\`\` on the last line) if needed.\n` +
+            (this.taskIsChange ? taskReminderBlock(this.activeTask) : '');
+          lastSentMessage = fenceRetryMsg;
+          await this.driver.sendMessage(fenceRetryMsg, { provider: options.provider, lang: this.lang });
+          continue;
+        }
+        const message = this.L().unusableRespMsg;
+        this.emit('agent_message', { role: 'agent', text: message, action: 'finish' });
+        this.emit('task_finished', { summary: message, outcome: 'failed' });
+        break;
+      } else {
+        consecutiveUnfencedEditRetries = 0;
+      }
+
       if (decision.action === 'finish') {
         const rawSummary = decision.params?.summary || decision.params?.answer || decision.params?.message || '';
         const noSummary = !String(rawSummary).trim();
-        const confused = CONFUSED_FINISH_RE.test(String(rawSummary)) || CONFUSED_FINISH_RE.test(fullThought);
+        const hasMutatedOrRan = this.mutationsApplied > 0 || this.commandsExecuted > 0;
+        const hasAnyTool = this.readsDelivered > 0 || hasMutatedOrRan;
+        const confused = !hasAnyTool && (CONFUSED_FINISH_RE.test(String(rawSummary)) || CONFUSED_FINISH_RE.test(fullThought));
         const premature = (
-          (this.taskIsChange && this.mutationsApplied === 0 && (noSummary || confused || this.turnsExecuted <= 2)) ||
-          (this.readsDelivered === 0 && confused)
+          noSummary ||
+          confused ||
+          (this.taskIsChange && !hasMutatedOrRan && this.turnsExecuted <= 2)
         ) && this.prematureFinishRetries < 2;
         if (premature) {
           this.prematureFinishRetries++;
-          console.warn(`🛑 finish rejected (${this.prematureFinishRetries}/2): reads=${this.readsDelivered}, edits=${this.mutationsApplied}, noSummary=${noSummary}, confused=${confused}.`);
+          console.warn(`🛑 finish rejected (${this.prematureFinishRetries}/2): reads=${this.readsDelivered}, edits=${this.mutationsApplied}, cmds=${this.commandsExecuted}, noSummary=${noSummary}, confused=${confused}.`);
           this.emit('agent_status', { text: this.L().statusIncompleteRetry });
           const corrective = confused
             ? `Your "finish" was rejected because you claimed you cannot access files or asked the user to upload/provide them.\n` +
@@ -1554,6 +1569,8 @@ Reply ONLY with ONE \`\`\`json block (no text outside it). Outputting JSON IS yo
           const execResult = await this.observeTool('execute_command', command,
             () => this.tools.executeCommand(command, this.controller.signal),
             ({ status, exitCode, signal, output, message }) => ({ status, exitCode, signal, output, message }));
+          if (this.isStopped) break;
+          if (execResult.status === 'succeeded' || execResult.status === 'completed' || execResult.exitCode === 0) this.commandsExecuted++;
           toolFeedback = `TOOL RESULT:\n\`\`\`json\n${JSON.stringify(execResult, null, 2)}\n\`\`\``;
         }
       }
@@ -1600,8 +1617,8 @@ Reply ONLY with ONE \`\`\`json block (no text outside it). Outputting JSON IS yo
       await this.randomDelay(3000, 7000, 'Pacing');
       if (this.isStopped) break;
 
-      toolFeedback += `\n\nReply ONLY with ONE fenced \`\`\`json code block (first line MUST be \`\`\`json, last line MUST be \`\`\`; NEVER start directly with { and use ONLY standard ASCII quotes ").`;
-      if (this.taskIsChange && this.mutationsApplied === 0) {
+      toolFeedback += `\n\nMANDATORY FORMAT: Reply ONLY with ONE fenced \`\`\`json code block (first line MUST be \`\`\`json or \`\`\`\`json, last line MUST be matching closing fence; NEVER output unwrapped plain-text JSON, NEVER start directly with { and use ONLY standard ASCII quotes ").`;
+      if (this.taskIsChange && this.mutationsApplied === 0 && this.commandsExecuted === 0) {
         toolFeedback += taskReminderBlock(this.activeTask);
       }
 

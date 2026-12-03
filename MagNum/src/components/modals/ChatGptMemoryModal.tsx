@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ChevronRight, X } from 'lucide-react';
 import { Language } from '../../i18n/translations';
 import { ProviderLogo } from '../shared/ProviderLogo';
+import { useAnimatedMount } from '../../hooks/useAnimatedMount';
 
 const HIDE_NOTICE_KEY = 'magnum_hide_chatgpt_memory_notice';
 
@@ -75,6 +76,7 @@ const PATH_STEPS = [
 
 export const ChatGptMemoryModalHost: React.FC<{ lang: Language }> = ({ lang }) => {
   const [open, setOpen] = useState(isOpenState);
+  const { mounted, visible } = useAnimatedMount(open, 200);
 
   useEffect(() => {
     listeners.add(setOpen);
@@ -92,7 +94,7 @@ export const ChatGptMemoryModalHost: React.FC<{ lang: Language }> = ({ lang }) =
     return () => window.removeEventListener('keydown', onKey);
   }, [open]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const isFa = lang === 'fa';
   const t = COPY[isFa ? 'fa' : 'en'];
@@ -100,6 +102,8 @@ export const ChatGptMemoryModalHost: React.FC<{ lang: Language }> = ({ lang }) =
   return (
     <div
       onMouseDown={() => closeChatGptMemoryNotice(false)}
+      className="mg-modal-backdrop"
+      data-state={visible ? 'open' : 'closed'}
       style={{
         position: 'fixed',
         inset: 0,
@@ -115,6 +119,7 @@ export const ChatGptMemoryModalHost: React.FC<{ lang: Language }> = ({ lang }) =
       <div
         dir={isFa ? 'rtl' : 'ltr'}
         onMouseDown={(e) => e.stopPropagation()}
+        className="mg-modal-card"
         style={{
           width: 470,
           maxWidth: '94vw',

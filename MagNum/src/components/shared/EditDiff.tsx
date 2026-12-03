@@ -1,9 +1,10 @@
 import React, { memo, useState } from 'react';
-import { ChevronDown, ChevronRight, ChevronLeft } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { EditSummary, EditDetail } from '../../types';
 import { groupEditSummaries, EditGroup } from '../../utils/diff';
 import { AgentIcon } from '../../utils/agentIcons';
 import { Language, translations } from '../../i18n/translations';
+import { CollapsibleBlock } from './CollapsibleBlock';
 
 const MAX_RENDER_LINES = 400;
 
@@ -44,6 +45,7 @@ interface RowProps {
 }
 export const FileEditsRow: React.FC<RowProps> = memo(({ group, details, onRequestIds, label, editsWord = 'edits', defaultOpen = false, lang = 'en' }) => {
   const [open, setOpen] = useState(defaultOpen);
+  const isFa = lang === 'fa';
   const toggle = () => {
     const next = !open;
     setOpen(next);
@@ -54,24 +56,26 @@ export const FileEditsRow: React.FC<RowProps> = memo(({ group, details, onReques
   };
   return (
     <div style={{ border: '1px solid var(--border-subtle)', borderRadius: 8, overflow: 'hidden', background: 'var(--bg-card)', margin: '6px 0' }}>
-      <button onClick={toggle} dir={lang === 'fa' ? 'rtl' : 'ltr'} style={{ display: 'flex', alignItems: 'center', gap: 7, width: '100%', background: 'transparent', border: 'none', padding: '6px 10px', cursor: 'pointer', color: 'var(--text-main)', fontSize: 12 }}>
-        {open ? <ChevronDown size={12} /> : (lang === 'fa' ? <ChevronLeft size={12} /> : <ChevronRight size={12} />)}
+      <button onClick={toggle} dir={isFa ? 'rtl' : 'ltr'} className="hover-bright" style={{ display: 'flex', alignItems: 'center', gap: 7, width: '100%', background: 'transparent', border: 'none', padding: '6px 10px', cursor: 'pointer', color: 'var(--text-main)', fontSize: 12 }}>
+        <span className="mg-chevron" data-open={open ? 'true' : 'false'}>
+          <ChevronRight size={12} style={{ transform: isFa ? 'rotate(180deg)' : 'none' }} />
+        </span>
         <AgentIcon kind="patch" color="var(--accent-green)" />
         <span style={{ fontWeight: 600, flexShrink: 0 }}>{label}</span>
-        <span dir="ltr" className="code-font" style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{group.file}</span>
+        <span dir="ltr" data-file-path={group.file} className="code-font" style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{group.file}</span>
         {group.items.length > 1 && <span style={{ fontSize: 10.5, color: 'var(--text-dim)', flexShrink: 0 }}>{group.items.length} {editsWord}</span>}
         <span dir="ltr" className="code-font" style={{ marginInlineStart: 'auto', display: 'flex', gap: 6, flexShrink: 0 }}>
           <span style={{ color: 'var(--diff-add-text)' }}>+{group.added}</span>
           <span style={{ color: 'var(--diff-del-text)' }}>-{group.deleted}</span>
         </span>
       </button>
-      {open && (
+      <CollapsibleBlock open={open} durationMs={220}>
         <div style={{ padding: '4px 10px 10px', display: 'flex', flexDirection: 'column', gap: 8 }}>
           {group.items.map((it, i) => (
             <DiffView key={it.id ?? i} detail={it.id != null ? details[it.id] : undefined} legacy={it.id == null} lang={lang} />
           ))}
         </div>
-      )}
+      </CollapsibleBlock>
     </div>
   );
 });
