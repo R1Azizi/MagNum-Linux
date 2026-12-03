@@ -1,11 +1,13 @@
 'use strict';
 
 const path = require('node:path');
-const { checkConversation, isNewPage, sameConversation } = require('./conversation-access');
+const { checkConversation, conversationId, isNewPage, sameConversation } = require('./conversation-access');
 
 const CHATGPT_URL = 'https://chatgpt.com/';
 const CHATGPT_NEW_CHAT = 'https://chatgpt.com/';
 const CHATGPT_LOGIN_URL = 'https://chatgpt.com/auth/login';
+const SEND_PATHS = new Set(['/backend-api/conversation', '/backend-api/f/conversation']);
+const USER_TURN_SEL = '[data-message-author-role="user"], [data-turn="user"], [data-user-message]';
 
 // Covers: Codex-style (ProseMirror), classic (#prompt-textarea), lightweight (textarea)
 const COMPOSER_SEL = [
@@ -87,7 +89,7 @@ class ChatGptDriver {
 
   abort() {
     this.isAborted = true;
-    if (this.replyUrl && this._baseline) return this.clickStopButton(this.replyUrl).catch(() => {});
+    if (this.replyUrl && this._baseline) return this.readOwnedState({ clickStop: true });
   }
 
   async humanMoveTo(targetX, targetY) {
@@ -342,24 +344,6 @@ class ChatGptDriver {
     return !(await this.readComposerText());
   }
 
-  async clickStopButton(target) {
-    if (!this.page || this.page.isClosed()) return false;
-    try {
-      return await this.page.evaluate((sel) => {
-        const visible = (el) => {
-          if (!el) return false;
-          const r = el.getBoundingClientRect();
-          if (!r || r.width < 4 || r.height < 4) return false;
-          const st = window.getComputedStyle(el);
-          return st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
-        };
-        const b = Array.from(document.querySelectorAll(sel)).find(el => visible(el) && !el.disabled);
-        if (b) { b.click(); return true; }
-        return false;
-      }, { stopSel: STOP_SEL, target });
-    } catch { return false; }
-  }
-
   async clickContinueButton() {
     if (!this.page || this.page.isClosed()) return false;
     try {
@@ -369,15 +353,69 @@ class ChatGptDriver {
     return false;
   }
 
+  chatChanged() {
+    const error = new Error('ChatGPT conversation ownership could not be confirmed. Check the browser before sending again.');
+    error.code = 'PROVIDER_CHAT_CHANGED';
+    return error;
+  }
+
+  observeSubmission(target, text, pasted) {
+    const submission = { request: null, messageId: null, conversationId: null, accepted: false };
+    const targetId = conversationId('chatgpt', target);
+    const onRequest = request => {
+      if (submission.request || request.method() !== 'POST' || request.redirectedFrom()) return;
+      try {
+        const url = new URL(request.url());
+        if (url.origin !== new URL(CHATGPT_URL).origin || !SEND_PATHS.has(url.pathname)
+            || request.frame() !== this.page.mainFrame()) return;
+        const payload = request.postDataJSON();
+        const messages = payload?.messages;
+        if (payload?.action !== 'next' || !Array.isArray(messages) || messages.length !== 1) return;
+        const [message] = messages;
+        if (message?.author?.role !== 'user' || typeof message.id !== 'string' || !message.id) return;
+        const parts = message.content?.parts;
+        const content = Array.isArray(parts) ? parts.filter(part => typeof part === 'string').join('\n') : '';
+        const hasPastedAttachment = pasted && !normalizePrompt(content)
+          && Array.isArray(message.metadata?.attachments) && message.metadata.attachments.length > 0;
+        if (normalizePrompt(content) !== normalizePrompt(text) && !hasPastedAttachment) return;
+        const id = payload.conversation_id ?? null;
+        if ((id !== null && (typeof id !== 'string' || !id)) || (targetId && targetId !== id)) return;
+        submission.request = request;
+        submission.messageId = message.id;
+        submission.conversationId = id;
+      } catch {}
+    };
+    const onResponse = response => {
+      if (response.request() === submission.request && response.ok()) submission.accepted = true;
+    };
+    this.page.on('request', onRequest);
+    this.page.on('response', onResponse);
+    return {
+      submission,
+      dispose: () => {
+        this.page.off('request', onRequest);
+        this.page.off('response', onResponse);
+      }
+    };
+  }
+
+  readOwnedState(options = {}) {
+    if (!this.replyUrl || !this.replyUserId) return null;
+    return this.extractLiveState({
+      targetUrl: this.replyUrl,
+      userMessageId: this.replyUserId,
+      firstTurn: this.replyFirstTurn,
+      ...options
+    });
+  }
+
   assertRoute(target, allowNewConversation = false) {
     if (this.isAborted) throw new Error(this.t('cancelled'));
     const url = this.page.url();
     if (allowNewConversation && isNewPage('chatgpt', target) && sameConversation('chatgpt', url, url)) return;
     this.assertSendTarget?.();
     if (url === target || sameConversation('chatgpt', url, target)) return;
-    const error = new Error('The ChatGPT browser changed chats before the action could finish.');
-    error.code = 'PROVIDER_CHAT_CHANGED';
-    throw error;
+    throw this.chatChanged();
   }
 
   async clickSendButton(target) {
@@ -604,6 +642,8 @@ class ChatGptDriver {
     if (!this.page || this.page.isClosed()) throw new Error(this.t('closed'));
     const target = this.page.url();
     this.replyUrl = null;
+    this.replyUserId = null;
+    this._baseline = null;
     this.assertRoute(target);
     const auth = await this.getAuthState();
     if (auth.status === 'login_page' || auth.status === 'captcha') {
@@ -624,7 +664,7 @@ class ChatGptDriver {
     if (!before || !composer || !input) throw new Error(this.t('notReady'));
     this._baseline = { ids: before.turnIds, lastText: before.bodyText, count: before.turnCount };
     const full = String(text);
-    this.replyPrompt = normalizePrompt(full);
+    const expected = normalizePrompt(full);
     this.assertRoute(target);
     let pasted = false;
     if (!isNewPage('chatgpt', target) && (full.length > 60 || /[\r\n]/.test(full))) {
@@ -648,6 +688,7 @@ class ChatGptDriver {
       }
     }
     if (!ready) {
+      pasted = false;
       this.assertRoute(target);
       if (!await this.clearComposer({ attempts: 2, waitMs: 2000, settleMs: 100, clearPastedOnly: true, target })) {
         this.assertRoute(target);
@@ -660,7 +701,7 @@ class ChatGptDriver {
       while (Date.now() < deadline) {
         this.assertRoute(target);
         const state = await this._getComposerState();
-        if (state?.sendReady && normalizePrompt(state.val) === this.replyPrompt) {
+        if (state?.sendReady && normalizePrompt(state.val) === expected) {
           ready = true;
           break;
         }
@@ -668,33 +709,56 @@ class ChatGptDriver {
       }
     }
 
-    if (!ready || !await this.clickSendButton(target)) {
+    if (!ready) {
       this.assertRoute(target);
       throw new Error(this.t('sendFailed'));
     }
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      this.assertRoute(target, true);
-      const [state, draft] = await Promise.all([this.extractLiveState(), this._getComposerState()]);
-      this.assertRoute(target, true);
-      const movedToChat = state && isNewPage('chatgpt', target) && !isNewPage('chatgpt', state.url);
-      if (state && state.url === this.page.url() &&
-          (movedToChat ? normalizePrompt(state.lastUserText).includes(this.replyPrompt)
-            : state.userTurnCount > before.userTurnCount || state.turnCount > before.turnCount ||
-              (draft?.valLen === 0 && draft.cardCount === 0 && !draft.addingPasted))) {
-        this.replyUrl = state.url;
-        this.assertSendTarget?.();
-        return true;
+
+    // The user message ID from this Send must be rendered on the
+    // candidate route. An older chat can contain the exact same prompt.
+    const firstTurn = isNewPage('chatgpt', target);
+    const { submission, dispose } = this.observeSubmission(target, full, pasted);
+    try {
+      if (!await this.clickSendButton(target)) {
+        this.assertRoute(target);
+        throw new Error(this.t('sendFailed'));
       }
-      await this.page.waitForTimeout(150);
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        this.assertRoute(target, firstTurn);
+        const url = this.page.url();
+        const id = conversationId('chatgpt', url);
+        if (id && submission.accepted &&
+            (!submission.conversationId || submission.conversationId === id) &&
+            !before.userIds.includes(submission.messageId)) {
+          const state = await this.extractLiveState({
+            targetUrl: url, userMessageId: submission.messageId, firstTurn
+          });
+          if (state && sameConversation('chatgpt', url, this.page.url())) {
+            this.replyUrl = state.url;
+            this.replyUserId = submission.messageId;
+            this.replyFirstTurn = firstTurn;
+            this.assertRoute(this.replyUrl);
+            return true;
+          }
+        }
+        await this.page.waitForTimeout(150);
+      }
+      throw this.chatChanged();
+    } finally {
+      dispose();
     }
-    throw new Error(this.t('sendFailed'));
   }
 
-  async extractLiveState() {
+  async extractLiveState({ targetUrl = null, userMessageId = null, firstTurn = false, clickStop = false } = {}) {
     if (!this.page || this.page.isClosed()) return null;
     try {
-      return await this.page.evaluate(({ compSel, stopSel }) => {
+      return await this.page.evaluate(({ compSel, stopSel, userSel, targetUrl, userMessageId, firstTurn, clickStop }) => {
+        if (targetUrl) {
+          const expected = new URL(targetUrl);
+          if (location.origin !== expected.origin ||
+              location.pathname.replace(/\/$/, '') !== expected.pathname.replace(/\/$/, '')) return null;
+        }
         const visible = (el) => {
           if (!el) return false;
           const r = el.getBoundingClientRect();
@@ -718,7 +782,8 @@ class ChatGptDriver {
         const bodyHead = (document.body ? document.body.innerText : '').slice(0, 1500);
         const captcha = !composerReady && (cfTitle || (cfStage && visible(cfStage)) || /verify you are human|checking your browser/i.test(bodyHead));
 
-        const stopVisible = Array.from(document.querySelectorAll(stopSel)).some(visible);
+        const stopButtons = Array.from(document.querySelectorAll(stopSel)).filter(visible);
+        const stopVisible = stopButtons.length > 0;
         const streamingEl = document.querySelector('.result-streaming, [data-dil-streaming="true"], [data-testid="conversation-turn-streaming"], [data-is-streaming="true"]');
         const thinkLeaf = Array.from(document.querySelectorAll('span, div, p'))
           .filter(el => el.children.length === 0 && visible(el) && !el.closest('form[data-chatgpt-composer], pre, code'))
@@ -726,21 +791,27 @@ class ChatGptDriver {
           .find(el => /^(Thinking|Reasoning|Generating)(…|\.{3})?$/i.test((el.textContent || '').trim()));
         const thinkingVisible = !!streamingEl || !!thinkLeaf;
 
-        const userTurns = Array.from(
-          document.querySelectorAll('[data-message-author-role="user"], [data-turn="user"], [data-user-message]')
-        ).filter(visible);
-        const userTurnCount = userTurns.length;
-        const lastUser = userTurns.at(-1);
-        const lastUserText = lastUser?.innerText || lastUser?.textContent || '';
+        const idSelector = '[data-message-id], [data-dil-message-id]';
+        const userTurns = Array.from(document.querySelectorAll(userSel)).filter(visible)
+          .filter(el => !el.querySelector(userSel));
+        const userIds = userTurns.map(el => {
+          const message = el.closest(idSelector) || el.querySelector(idSelector);
+          return message?.getAttribute('data-message-id') || message?.getAttribute('data-dil-message-id') || '';
+        });
+        const ownedUser = userMessageId && userTurns.at(-1);
+        if (userMessageId && (userIds.at(-1) !== userMessageId ||
+            (firstTurn && userTurns.length !== 1) || userIds.indexOf(userMessageId) !== userIds.length - 1)) return null;
 
-        let turnEls = Array.from(document.querySelectorAll('[data-response-body]')).filter(visible);
+        const isReply = el => visible(el) && (!ownedUser ||
+          (!ownedUser.contains(el) && Boolean(ownedUser.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)));
+        let turnEls = Array.from(document.querySelectorAll('[data-response-body]')).filter(isReply);
         let idAttr = 'data-response-body';
         if (!turnEls.length) {
-          turnEls = Array.from(document.querySelectorAll('[data-message-author-role="assistant"]')).filter(visible);
+          turnEls = Array.from(document.querySelectorAll('[data-message-author-role="assistant"]')).filter(isReply);
           idAttr = 'data-message-id';
         }
         if (!turnEls.length) {
-          turnEls = Array.from(document.querySelectorAll('[data-dil-response]')).filter(visible);
+          turnEls = Array.from(document.querySelectorAll('[data-dil-response]')).filter(isReply);
           idAttr = 'data-dil-message-id';
         }
         const idOf = (el) => {
@@ -811,12 +882,13 @@ class ChatGptDriver {
 
         const notFound = !composerReady && /conversation not found|this conversation may have been deleted|doesn't exist|page not found/i.test(bodyHead);
 
+        if (clickStop && ownedUser && !needsLogin && !captcha) stopButtons.find(button => !button.disabled)?.click();
         return {
-          bodyText, turnIds, turnCount: turnEls.length, userTurnCount, lastUserText, lastTurnId,
+          bodyText, turnIds, turnCount: turnEls.length, userIds, lastTurnId,
           stopVisible, thinkingVisible, finishedMarker, responseComplete,
           rateLimit, errorText, needsLogin, captcha, notFound, composerReady, url
         };
-      }, { compSel: COMPOSER_SEL, stopSel: STOP_SEL });
+      }, { compSel: COMPOSER_SEL, stopSel: STOP_SEL, userSel: USER_TURN_SEL, targetUrl, userMessageId, firstTurn, clickStop });
     } catch { return null; }
   }
 
@@ -847,19 +919,15 @@ class ChatGptDriver {
       if (this.isAborted) throw new Error(this.t('cancelled'));
       loops++;
 
-      const state = await this.extractLiveState();
-      this.assertRoute(this.replyUrl, true);
-      if (isNewPage('chatgpt', this.replyUrl) && !isNewPage('chatgpt', this.page.url())) {
-        if (state?.url === this.page.url() && normalizePrompt(state.lastUserText).includes(this.replyPrompt)) {
-          this.replyUrl = state.url;
-        } else {
-          routeWaitSince ??= Date.now();
-          if (Date.now() - routeWaitSince >= 3500) this.assertRoute(this.replyUrl);
-          continue;
-        }
-      }
       this.assertRoute(this.replyUrl);
-      if (!state || state.url !== this.page.url()) continue;
+      const state = await this.readOwnedState();
+      this.assertRoute(this.replyUrl);
+      if (!state) {
+        routeWaitSince ??= Date.now();
+        if (Date.now() - routeWaitSince >= 3500) throw this.chatChanged();
+        continue;
+      }
+      routeWaitSince = null;
 
       if (state.captcha) { const e = new Error('CAPTCHA_REQUIRED'); e.code = 'CAPTCHA_REQUIRED'; throw e; }
       if (state.needsLogin) { const e = new Error('CHATGPT_LOGIN_REQUIRED'); e.code = 'CHATGPT_LOGIN_REQUIRED'; throw e; }
@@ -918,11 +986,12 @@ class ChatGptDriver {
         const need = (state.finishedMarker || state.responseComplete) ? 1 : 3;
         if (stable >= need) {
           await this.page.waitForTimeout(450);
-          const verify = await this.extractLiveState();
+          const verify = await this.readOwnedState();
           this.assertRoute(this.replyUrl);
           if (verify && verify.url === this.page.url() && !verify.stopVisible && !verify.thinkingVisible &&
               (verify.bodyText || '') === text &&
-              (!state.lastTurnId || verify.lastTurnId === state.lastTurnId)) {
+              (!state.lastTurnId || verify.lastTurnId === state.lastTurnId) &&
+              (!verify.lastTurnId || !baseIds.has(verify.lastTurnId))) {
             console.log('✅ ChatGPT response finished and verified (pre-send baseline).');
             this._baseline = null;
             return text;
@@ -951,6 +1020,8 @@ class ChatGptDriver {
     if (!this.page || this.page.isClosed()) return false;
     try {
       this._baseline = null;
+      this.replyUrl = null;
+      this.replyUserId = null;
       const checkClean = () => this.page.evaluate((compSel) => {
         if (location.origin !== 'https://chatgpt.com' || location.pathname !== '/') return false;
         const hasTurns = document.querySelectorAll('[data-response-body], [data-message-author-role], [data-turn]').length > 0;
@@ -1014,8 +1085,8 @@ class ChatGptDriver {
   }
 
   async getChatUrl() {
-    if (!this.page || this.page.isClosed()) return null;
-    return this.page.url();
+    const state = await this.readOwnedState();
+    return state && sameConversation('chatgpt', state.url, this.page.url()) ? state.url : null;
   }
 
   async parkTab() {

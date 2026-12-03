@@ -136,4 +136,4 @@ async function checkConversation(page, provider, target, diagnose) {
   } catch { return page.isClosed() ? 'disconnected' : 'temporary'; }
 }
 
-module.exports = { remoteProvider, conversationPath, sameConversation, isNewPage, checkConversation, diagnosisStatus, accountIdentity };
+module.exports = { remoteProvider, conversationPath, conversationId, sameConversation, isNewPage, checkConversation, diagnosisStatus, accountIdentity };

@@ -14,7 +14,9 @@ async function fixture(t, origin, markup) {
   const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.route(origin + '/**', request => request.fulfill({ contentType: 'text/html', body: markup }));
+  await page.route(origin + '/**', route => route.request().method() === 'POST'
+    ? route.fulfill({ json: {} })
+    : route.fulfill({ contentType: 'text/html', body: markup }));
   return page;
 }
 
@@ -22,7 +24,7 @@ test('ChatGPT recovers a stalled pasted-text card and submits its real attachmen
   const origin = 'https://chatgpt.com';
   const page = await fixture(t, origin, `
     <div id="turns">
-      <div data-message-author-role="user">Earlier prompt</div>
+      <div data-message-author-role="user" data-message-id="old-user">Earlier prompt</div>
       <div data-message-author-role="assistant" data-message-id="old">Earlier reply</div>
     </div>
     <a data-testid="create-new-chat-button" href="/">New chat</a>
@@ -64,6 +66,13 @@ test('ChatGPT recovers a stalled pasted-text card and submits its real attachmen
         body.dataset.sends = String(Number(body.dataset.sends || 0) + 1);
         body.dataset.attachments = [...cards.children].map(c => c.firstChild.textContent).join(',');
         const prompt = editor.value;
+        const id = 'user-' + body.dataset.sends;
+        const conversationId = location.pathname.split('/')[2];
+        fetch('/backend-api/conversation', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'next', conversation_id: conversationId,
+            messages: [{ id, author: { role: 'user' }, content: { parts: [prompt] } }] })
+        });
         body.dataset.prompt = prompt;
         if (window.openNew) editor.value = '';
         setTimeout(() => {
@@ -76,6 +85,7 @@ test('ChatGPT recovers a stalled pasted-text card and submits its real attachmen
             '<button aria-label="Good response">Good</button></div>');
           const users = turns.querySelectorAll('[data-message-author-role="user"]');
           users[users.length - 1].textContent = prompt;
+          users[users.length - 1].dataset.messageId = id;
           turns.querySelector('pre').textContent = 'Fresh ChatGPT reply';
         }, 2200);
       };
@@ -173,6 +183,87 @@ test('Gemini dismisses only the delayed preference Skip and respects cancellatio
   const reply = await driver.waitForCompletion();
   assert.match(reply, /Fresh Gemini reply/);
   assert.doesNotMatch(reply, /Old model reply/);
+});
+
+test('Gemini scopes a delayed preference during generation to its own dialog', { skip }, async t => {
+  const origin = 'https://aistudio.google.com';
+  const page = await fixture(t, origin, `
+    <section>
+      <button id="outside">Skip</button>
+      <div id="mount"></div>
+      <footer><button>Submit</button></footer>
+    </section>
+    <ms-prompt-box><textarea placeholder="Start typing"></textarea></ms-prompt-box>
+    <button id="stop" aria-label="Stop generating" hidden>Stop</button>
+    <ms-chat-turn id="older"><div class="chat-turn-container model">Previous reply</div></ms-chat-turn>
+    <script>
+      const mount = document.querySelector('#mount');
+      const stop = document.querySelector('#stop');
+      const counts = window.counts = { send: 0, skip: 0, outside: 0, stop: 0 };
+      document.querySelector('#outside').onclick = () => counts.outside++;
+      stop.onclick = () => { counts.stop++; stop.hidden = true; };
+      document.querySelector('textarea').onkeydown = event => {
+        if (!event.ctrlKey || event.key !== 'Enter') return;
+        counts.send++;
+        event.target.value = '';
+        stop.hidden = false;
+        setTimeout(() => {
+          mount.innerHTML = '<div role="dialog"><h2>Which response do you prefer?</h2><div class="controls"></div></div>';
+          if (!window.holdControls) {
+            stop.hidden = true;
+            setTimeout(() => {
+              window.loadControls();
+              setTimeout(() => { document.querySelector('#correct').disabled = false; }, 500);
+            }, 2400);
+          }
+        }, 950);
+      };
+      window.loadControls = () => {
+        const controls = mount.querySelector('.controls');
+        controls.innerHTML = '<button id="correct" disabled>Skip</button><button>Submit</button>';
+        controls.querySelector('#correct').onclick = () => {
+          counts.skip++;
+          mount.replaceChildren();
+          document.body.insertAdjacentHTML('beforeend', '<ms-chat-turn id="current"><div class="chat-turn-container model">Fresh reply after dismissal</div>' +
+            '<div class="turn-footer"><button aria-label="Good response">Good</button></div></ms-chat-turn>');
+        };
+      };
+    </script>`);
+
+  async function send(holdControls) {
+    await page.goto(origin + '/u/0/prompts/owned');
+    await page.evaluate(hold => { window.holdControls = hold; }, holdControls);
+    const driver = new GeminiDriver(page);
+    driver.ensureModel = async () => true;
+    await driver.sendMessage('Current generation');
+    return driver;
+  }
+
+  await t.test('waits for the correct enabled Skip and consumes only the fresh reply', async () => {
+    const driver = await send(false);
+    const progress = [];
+    const reply = await driver.waitForCompletion(event => progress.push(event.text))
+      .catch(error => ({ error: error.message }));
+    assert.deepEqual(await page.evaluate(() => window.counts), { send: 1, skip: 1, outside: 0, stop: 0 });
+    assert.equal(reply, 'Fresh reply after dismissal');
+    assert.ok(progress.every(text => text === reply));
+  });
+
+  await t.test('cancellation while the dialog has no controls prevents a later Skip', async () => {
+    const driver = await send(true);
+    let dismissing;
+    const promptSeen = new Promise(resolve => { dismissing = resolve; });
+    const pending = assert.rejects(driver.waitForCompletion(null, dismissing), /cancelled/i);
+    await promptSeen;
+    assert.equal(await page.locator('#correct').count(), 0);
+    await driver.abort();
+    await page.evaluate(() => {
+      window.loadControls();
+      document.querySelector('#correct').disabled = false;
+    });
+    await pending;
+    assert.deepEqual(await page.evaluate(() => window.counts), { send: 1, skip: 0, outside: 0, stop: 1 });
+  });
 });
 
 test('long fences preserve literal backticks and approval cannot be supplied by a model reply', async () => {

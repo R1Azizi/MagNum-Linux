@@ -529,29 +529,18 @@ class GeminiDriver {
           BANNER_RATE_RE.test(errorText) ||
           (!isActionOrCode && bodyText.length > 0 && bodyText.length <= 350 && PLAIN_TURN_RATE_RE.test(bodyText));
 
-        // A Skip belongs to the prompt only when it shares its question's
-        // controls. A Skip in navigation, composer, or answer text is unrelated.
+        // Find the preference container from its question. While its own
+        // controls load, do not look for substitutes in enclosing sections.
         const excluded = el => el.closest('ms-navbar-v2, ms-right-side-panel, ms-prompt-box, ms-code-block, pre, code, ms-cmark-node, .skip-content, .cdk-visually-hidden');
+        const dialogSelector = 'dialog, [role="dialog"], [data-test-id*="preference" i], ms-response-preference';
         const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, p, div, span'))
           .filter(el => !el.children.length && !excluded(el) && visible(el)
             && /^which response do you prefer\??$/i.test(norm(el.textContent)));
-        let skipButton;
-        for (const heading of headings) {
-          for (let group = heading.parentElement, depth = 0;
-            group && group !== document.body && !group.matches('main, [role="main"]') && depth < 5;
-            group = group.parentElement, depth++) {
-            const buttons = Array.from(group.querySelectorAll('button, [role="button"]'))
-              .filter(b => visible(b) && !excluded(b));
-            const candidate = buttons.find(b => /^(skip|رد کردن)$/i.test(norm(b.textContent))
-              || /^skip\b.*prefer/i.test(b.getAttribute('aria-label') || ''));
-            if (candidate && (group.matches('[role="dialog"], [data-test-id*="preference" i], ms-response-preference')
-                || buttons.some(b => /^(submit|ارسال)$/i.test(norm(b.textContent))))) {
-              skipButton = candidate;
-              break;
-            }
-          }
-          if (skipButton) break;
-        }
+        const dialog = headings.map(heading => heading.closest(dialogSelector)).find(Boolean);
+        const skipButton = dialog && Array.from(dialog.querySelectorAll('button, [role="button"]')).find(button =>
+          button.closest(dialogSelector) === dialog && visible(button) && !excluded(button) &&
+          (/^(skip|رد کردن)$/i.test(norm(button.textContent)) || /^skip\b.*prefer/i.test(button.getAttribute('aria-label') || ''))
+        );
         const skipClicked = Boolean(clickPreference && location.href === preferenceTarget && !stopVisible && skipButton
           && !skipButton.disabled && skipButton.getAttribute('aria-disabled') !== 'true');
         if (skipClicked) skipButton.click();

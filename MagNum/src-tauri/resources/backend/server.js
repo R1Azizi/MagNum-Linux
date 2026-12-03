@@ -2174,6 +2174,7 @@ async function executePrompt(data, run) {
   const captureConversation = (url) => {
     if (conversationUrl || !conversationPath(provider, url)) return;
     if (provider === 'zai' && (!isSendTarget() || url !== driver?.getConversationCandidate())) return;
+    if (provider === 'chatgpt' && (!isSendTarget() || !sameConversation(provider, url, driver?.getConversationCandidate()))) return;
     conversationUrl = url;
     const session = sessionStore.loadSession(taskSessionId);
     if (session) {
@@ -2498,7 +2499,7 @@ async function executePrompt(data, run) {
   } finally {
     if (run.captchaActive) setDeepSeekVerification(false, page, run);
     if (run.promptSent && !page.isClosed()) {
-      captureConversation(provider === 'zai' ? await driver?.getChatUrl() : page.url());
+      captureConversation(['chatgpt', 'zai'].includes(provider) ? await driver?.getChatUrl() : page.url());
     }
     if (run.promptSent && !conversationUrl) accessFailure('missing', unlinkedHistoryDetail);
     if (provider === 'zai' && driver) {
