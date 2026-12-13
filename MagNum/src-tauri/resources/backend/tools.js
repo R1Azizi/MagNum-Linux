@@ -104,11 +104,25 @@ class ProjectTools {
   }
 
   
+  // Check the actual target as well as the requested path. A symlink in
+  // an otherwise valid workspace path may lead outside it.
+  async workspaceReadPath(input) {
+    const inside = (root, target) => {
+      const rel = path.relative(root, target);
+      return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+    };
+    const requested = path.resolve(this.workspaceDir, input);
+    if (!inside(this.workspaceDir, requested)) throw new Error('Path outside workspace');
+    const [root, target] = await Promise.all([fs.realpath(this.workspaceDir), fs.realpath(requested)]);
+    if (!inside(root, target)) throw new Error('Path outside workspace');
+    return target;
+  }
+
   async readMultipleFiles(filePaths = []) {
     const results = {};
     for (const relPath of filePaths) {
       try {
-        const fullPath = path.resolve(this.workspaceDir, relPath);
+        const fullPath = await this.workspaceReadPath(relPath);
         const content = await fs.readFile(fullPath, 'utf-8');
         results[relPath] = content;
       } catch (err) {
@@ -121,7 +135,7 @@ class ProjectTools {
   
   async readFileDetails(relPath, range = null) {
     try {
-      const fullPath = path.resolve(this.workspaceDir, relPath);
+      const fullPath = await this.workspaceReadPath(relPath);
       const rawContent = await fs.readFile(fullPath, 'utf-8');
       const normalized = rawContent.replace(/\r\n/g, '\n');
       const allLines = normalized.split('\n');
@@ -595,6 +609,8 @@ class ProjectTools {
       // مسیر نسبی باید همیشه داخل ورک‌اسپیس حل شود
       base = path.resolve(this.workspaceDir, cleanTarget);
     }
+    try { base = await this.workspaceReadPath(base); }
+    catch (error) { return { path: base, tree: '', status: 'failed', error: error.message }; }
     const safeDepth = Math.min(Math.max(Number(depth) || 3, 1), 4);
     let directoryError;
     const build = async (dir, d) => {
@@ -640,6 +656,8 @@ class ProjectTools {
     const searchRoot = rootDir 
       ? (path.isAbsolute(rootDir) ? path.resolve(rootDir) : path.resolve(this.workspaceDir, rootDir))
       : this.workspaceDir;
+    try { await this.workspaceReadPath(searchRoot); }
+    catch (error) { return { success: false, error: error.message }; }
     let rootError;
     const searchDir = async (dir) => {
       if (matches.length >= maxResults) return;
@@ -651,7 +669,7 @@ class ProjectTools {
           const fullPath = path.join(dir, entry.name);
           const relPath = path.relative(this.workspaceDir, fullPath).replace(/\\/g, '/');
           
-          if (this.isExcluded(relPath) || this.isExcluded(entry.name)) continue;
+          if (entry.isSymbolicLink() || this.isExcluded(relPath) || this.isExcluded(entry.name)) continue;
 
           if (entry.isDirectory()) {
             await searchDir(fullPath);

@@ -118,6 +118,7 @@ interface MessageListProps {
   onRequestEditsIds?: (ids: number[]) => void;
   onReRunPrompt?: (text: string, skillId?: string | null) => void;
   onOpenIDE?: () => void;
+  detailed?: boolean;
   lang?: Language;
   hasMoreMessages?: boolean;
   isLoadingOlder?: boolean;
@@ -179,6 +180,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   openTabs = [],
   onCloseTab,
   onReRunPrompt,
+  detailed = false,
   lang = 'en',
   hasMoreMessages = false,
   isLoadingOlder = false,
@@ -335,7 +337,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
           <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}>
             <div ref={containerRef} onScroll={handleScroll} style={{ flex: 1, overflowY: 'auto', padding: '20px 24px 60px' }}>
-              <div data-chat-messages="1" style={{ maxWidth: 780, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 20 }}>
+              <div data-chat-messages="1" style={{ maxWidth: 'var(--chat-max-width, 780px)', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 20 }}>
                 {hasMoreMessages && (
                   <div style={{ display: 'flex', justifyContent: 'center' }}>
                     <button
@@ -404,16 +406,16 @@ export const MessageList: React.FC<MessageListProps> = ({
                         <div>
                           <button
                             dir={isFa ? 'rtl' : 'ltr'}
-                            onClick={() => setOpenThoughts(s => ({ ...s, [m.id]: !s[m.id] }))}
+                            onClick={() => setOpenThoughts(s => ({ ...s, [m.id]: !(s[m.id] ?? detailed) }))}
                             className="hover-bright"
                             style={{ display: 'flex', alignItems: 'center', gap: 5, background: 'transparent', border: 'none', color: 'var(--text-dim)', fontSize: 12, cursor: 'pointer', padding: 0 }}
                           >
-                            <span className="mg-chevron" data-open={openThoughts[m.id] ? 'true' : 'false'}>
+                            <span className="mg-chevron" data-open={(openThoughts[m.id] ?? detailed) ? 'true' : 'false'}>
                               <ChevronRight size={12} style={{ transform: isFa ? 'rotate(180deg)' : 'none' }} />
                             </span>
                             <span style={{ fontWeight: 500 }}>{t.thoughtLabel}</span>
                           </button>
-                          <CollapsibleBlock open={Boolean(openThoughts[m.id])} durationMs={200}>
+                          <CollapsibleBlock open={Boolean((openThoughts[m.id] ?? detailed))} durationMs={200}>
                             <div
                               className="selectable-text"
                               style={{ margin: '4px 0 2px 17px', color: 'var(--text-dim)', fontSize: 12, lineHeight: 1.7, whiteSpace: 'pre-wrap', maxHeight: 220, overflowY: 'auto' }}
@@ -438,12 +440,12 @@ export const MessageList: React.FC<MessageListProps> = ({
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                             <button
                               dir={isFa ? 'rtl' : 'ltr'}
-                              onClick={() => hasDetail && setOpenTools(s => ({ ...s, [m.id]: !s[m.id] }))}
+                              onClick={() => hasDetail && setOpenTools(s => ({ ...s, [m.id]: !(s[m.id] ?? detailed) }))}
                               className={hasDetail ? 'hover-bright' : ''}
                               style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'transparent', border: 'none', color: 'var(--text-dim)', fontSize: 12.5, cursor: hasDetail ? 'pointer' : 'default', padding: 0, minWidth: 0, textAlign: 'start' }}
                             >
                               {hasDetail ? (
-                                <span className="mg-chevron" data-open={openTools[m.id] ? 'true' : 'false'}>
+                                <span className="mg-chevron" data-open={(openTools[m.id] ?? detailed) ? 'true' : 'false'}>
                                   <ChevronRight size={12} style={{ transform: isFa ? 'rotate(180deg)' : 'none' }} />
                                 </span>
                               ) : <span style={{ width: 12 }} />}
@@ -468,7 +470,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                               </span>
                               )}
                             </button>
-                            <CollapsibleBlock open={Boolean(openTools[m.id] && hasDetail)} durationMs={200}>
+                            <CollapsibleBlock open={Boolean((openTools[m.id] ?? detailed) && hasDetail)} durationMs={200}>
                               <div className="selectable-text" style={{ margin: '2px 0 4px 17px', color: 'var(--text-muted)', fontSize: 12, lineHeight: 1.7, maxHeight: 260, overflowY: 'auto' }}>
                                 <MarkdownRenderer content={m.text} />
                               </div>

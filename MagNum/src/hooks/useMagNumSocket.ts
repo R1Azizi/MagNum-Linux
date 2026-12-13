@@ -1,3 +1,5 @@
+import type { AppSettings } from '../types';
+import { applyAppearanceVars, loadAppSettings, saveAppSettings, savedPatterns, validPatterns, validateSettings } from '../utils/appSettings';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type {
@@ -101,6 +103,13 @@ type PreviewState = AndroidFilePreview & {
 export function useMagNumSocket(onOpenRightTab: (tab: RightPanelTab) => void, lang: Language = 'en') {
   const langRef = useRef<Language>(lang);
   useEffect(() => { langRef.current = lang; }, [lang]);
+  const [appSettings, setAppSettings] = useState(loadAppSettings);
+  const [ignoredPatterns, setIgnoredPatterns] = useState(() => savedPatterns() ??
+    ['node_modules', '.git', 'dist', 'build', '.next', 'magnum-profile', 'target', '.kilo', '.clinerules']);
+  const pendingRestore = useRef<AppSettings['startupRestore'] | undefined>(undefined);
+  const pendingFilters = useRef<string[] | undefined>(undefined);
+  useEffect(() => { applyAppearanceVars(appSettings); }, [appSettings]);
+
   const [ws, setWs] = useState<ChatTransport | null>(null);
   const sendActionRef = useRef<(action: string, payload?: Record<string, any>) => void>(() => {});
   useEffect(() => {
@@ -164,7 +173,7 @@ const [networkRetry, setNetworkRetry] = useState<{ attempt: number; max: number 
   useEffect(() => { geminiThinkingRef.current = geminiThinking; }, [geminiThinking]);
   const [chatgptThink, setChatgptThinkState] = useState<boolean>(() => {
     const saved = localStorage.getItem('magnum_chatgpt_think');
-    return saved === null ? true : saved === '1';
+    return saved !== '0';
   });
   const chatgptThinkRef = useRef(chatgptThink);
   useEffect(() => { chatgptThinkRef.current = chatgptThink; }, [chatgptThink]);
@@ -296,7 +305,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
         socket?.send(JSON.stringify({ action: 'set_language', lang }));
         socket?.send(JSON.stringify({ action: 'set_chatgpt_think', enabled: localStorage.getItem('magnum_chatgpt_think') !== '0' }));
         socket?.send(JSON.stringify({ action: 'set_deep_think', enabled: localStorage.getItem('magnum_deepseek_deepthink') !== '0' }));
-        socket?.send(JSON.stringify({ action: 'set_thinking_level', level: localStorage.getItem('magnum_gemini_thinking') || 'medium' }));
+        socket?.send(JSON.stringify({ action: 'set_thinking_level', level: geminiThinkingRef.current }));
         socket?.send(JSON.stringify({ action: 'set_zai_thinking', level: zaiThinkingRef.current }));
         socket?.send(JSON.stringify({ action: 'get_sessions' }));
         socket?.send(JSON.stringify({ action: 'get_terminal_logs' }));
@@ -343,7 +352,33 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             shownProposal = review?.proposalId;
             break;
           }
+          case 'settings_updated':
           case 'execution_state': {
+            if (!isAndroid && data.settings) {
+              // Seed only absent fields on upgrade. Reconnect snapshots otherwise win
+              // unless this client still has an unacknowledged explicit change.
+              const initial = data.event === 'execution_state';
+              const { startupRestore, ignoredPatterns: filters } = data.settings;
+              if (startupRestore === pendingRestore.current) pendingRestore.current = undefined;
+              if (pendingRestore.current || (initial && startupRestore == null && loadAppSettings().startupRestore === 'clean')) {
+                if (initial) socket?.send(JSON.stringify({ action: 'update_settings',
+                  settings: { startupRestore: pendingRestore.current ?? 'clean' } }));
+              } else if (startupRestore === 'clean' || startupRestore === 'default') {
+                setAppSettings(prev => ({ ...prev, startupRestore }));
+                saveAppSettings({ ...loadAppSettings(), startupRestore });
+              }
+              if (JSON.stringify(filters) === JSON.stringify(pendingFilters.current)) pendingFilters.current = undefined;
+              const seed = pendingFilters.current ?? (filters == null ? savedPatterns() : undefined);
+              if (initial && data.run && seed) {
+                pendingFilters.current = seed;
+              } else if (initial && seed) {
+                socket?.send(JSON.stringify({ action: 'update_ignored_list', ignored: seed }));
+              } else if (!pendingFilters.current && validPatterns(filters)) {
+                setIgnoredPatterns(filters);
+                try { localStorage.setItem('magnum_ignored_list', JSON.stringify(filters)); } catch {}
+              }
+            }
+            if (data.event === 'settings_updated') break;
             const { run, session, commandId, cwd, pendingPatches, pendingCommand, captcha, capabilities } = data as ExecutionState;
             desktopProtocol.current = true;
             activityProtocol.current = capabilities.runActivity;
@@ -654,9 +689,13 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setStreamingState(null);
             break;
           case 'deep_think_status':
-            setIsDeepThink(Boolean(data.enabled));
+            // Browser state can arrive while a saved preference is being restored.
+            if (isAndroid || localStorage.getItem('magnum_deepseek_deepthink') === null) {
+              setIsDeepThink(Boolean(data.enabled));
+            }
             break;
           case 'thinking_level':
+            if (data.initial) break;
             if (data.level === 'low' || data.level === 'medium' || data.level === 'high') {
               setGeminiThinkingLevel(data.level);
               localStorage.setItem('magnum_gemini_thinking', data.level);
@@ -675,6 +714,9 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             if (desktopProtocol.current && !data.runId) break;
             activeRun.current = null;
             if (pendingRequest.current === data.requestId) pendingRequest.current = null;
+            if (pendingFilters.current) {
+              socket?.send(JSON.stringify({ action: 'update_ignored_list', ignored: pendingFilters.current }));
+            }
             if (data.promptSent === false) removeOptimisticPrompt(data.requestId);
             setRunId(null);
             setPendingCommand(null);
@@ -825,6 +867,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setProvidersStatus(p => ({ ...p, zai: 'disconnected' }));
             break;
           case 'chatgpt_think_status':
+            if (data.initial) break;
             setChatgptThinkState(Boolean(data.enabled));
             localStorage.setItem('magnum_chatgpt_think', data.enabled ? '1' : '0');
             break;
@@ -1084,6 +1127,26 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     sendAction('set_deep_think', { enabled });
   }, [sendAction]);
 
+  const updateAppSettings = (patch: Partial<AppSettings>) => {
+    const next = validateSettings({ ...appSettings, ...patch });
+    setAppSettings(next);
+    saveAppSettings(next);
+    if (!isAndroid && next.startupRestore !== appSettings.startupRestore) {
+      pendingRestore.current = next.startupRestore;
+      sendAction('update_settings', { settings: { startupRestore: next.startupRestore } });
+    }
+  };
+
+  const updateIgnoredPatterns = (ignored: string[]) => {
+    if (!validPatterns(ignored)) return;
+    setIgnoredPatterns(ignored);
+    try { localStorage.setItem('magnum_ignored_list', JSON.stringify(ignored)); } catch {}
+    if (!isAndroid) {
+      pendingFilters.current = ignored;
+      if (!activeRun.current) sendAction('update_ignored_list', { ignored });
+    }
+  };
+
   const sendPrompt = useCallback((
     promptText: string,
     autoApplyPatch: boolean,
@@ -1191,6 +1254,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
   }, [ws]);
 
   return {
+    appSettings, updateAppSettings, ignoredPatterns, updateIgnoredPatterns,
     accountInfo,
     inspectorCapabilities, engineConnected, inspectionRevision, requestInspector, localActivity: localActivity.current,
     activeWorkspace,

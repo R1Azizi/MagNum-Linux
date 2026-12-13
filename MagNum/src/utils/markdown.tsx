@@ -180,7 +180,7 @@ export function MarkdownRenderer({ content }: { content: string }) {
                   <span>{lang}</span>
                 </div>
               )}
-               <pre style={{ margin: 0, padding: '10px 12px', fontSize: '12px', overflowX: 'auto', color: 'var(--code-text)', fontFamily: 'var(--font-mono, "JetBrains Mono", monospace)' }}>
+               <pre style={{ margin: 0, padding: '10px 12px', fontSize: 'var(--code-font-size, 12px)', whiteSpace: 'var(--code-white-space, pre)', overflowWrap: 'anywhere', overflowX: 'auto', color: 'var(--code-text)', fontFamily: 'var(--font-mono, "JetBrains Mono", monospace)' }}>
                  {displayCode}
                </pre>
             </div>

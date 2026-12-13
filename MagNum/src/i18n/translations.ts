@@ -7,6 +7,20 @@ export const RLM = '\u200F';
 
 export const translations = {
   en: {
+    showTipsSetting: 'Show tips and shortcuts',
+    startupRestoreSetting: 'Restore the last workspace at startup',
+    submitWithCtrlEnterSetting: 'Send with Ctrl or ⌘ + Enter',
+    toolDensitySetting: 'Tool details',
+    densityCompact: 'Compact',
+    densityDetailed: 'Expanded',
+    chatWidthSetting: 'Chat width',
+    widthNarrow: 'Narrow',
+    widthDefault: 'Default',
+    widthWide: 'Wide',
+    codeWordWrapSetting: 'Wrap code blocks',
+    reduceTransparencySetting: 'Reduce transparency',
+    uiZoomSetting: 'Interface zoom',
+    codeFontSizeSetting: 'Code block font size',
     // Settings & General
     back: 'Back',
     searchSettings: 'Search Settings',
@@ -368,6 +382,20 @@ export const translations = {
   },
 
   fa: {
+    showTipsSetting: 'نمایش نکات و میانبرها',
+    startupRestoreSetting: 'بازیابی آخرین پروژه هنگام شروع',
+    submitWithCtrlEnterSetting: 'ارسال با Ctrl یا ⌘ و Enter',
+    toolDensitySetting: 'جزئیات ابزارها',
+    densityCompact: 'فشرده',
+    densityDetailed: 'باز',
+    chatWidthSetting: 'عرض گفتگو',
+    widthNarrow: 'باریک',
+    widthDefault: 'پیش‌فرض',
+    widthWide: 'عریض',
+    codeWordWrapSetting: 'شکستن خطوط کد',
+    reduceTransparencySetting: 'کاهش شفافیت',
+    uiZoomSetting: 'بزرگ‌نمایی رابط',
+    codeFontSizeSetting: 'اندازه قلم کد',
     // تنظیمات و عمومی
     back: 'بازگشت',
     searchSettings: 'جستجو در تنظیمات...',

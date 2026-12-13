@@ -1,3 +1,5 @@
+import type { AppSettings } from '../../types';
+import { isAndroid } from '../../utils/platform';
 import React, { useState } from 'react';
 import { 
   ArrowLeft, 
@@ -7,7 +9,6 @@ import {
   Palette, 
   Cpu, 
   Globe, 
-  Code, 
   BookOpen, 
   ExternalLink,
   Bot,
@@ -21,6 +22,9 @@ import { ProviderId } from '../shared/ProviderLogo';
 import { MotionToggle, MotionSegmented, MotionCheckMark } from '../shared/MotionControls';
 
 interface SettingsViewProps {
+  settings: AppSettings;
+  onManageFilters: () => void;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
   compact: boolean;
   defaultProvider: ProviderId;
   onDefaultProviderChange: (p: ProviderId) => void;
@@ -46,7 +50,7 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
-  compact,
+  settings, onUpdateSettings, onManageFilters, compact,
   defaultProvider,
   onDefaultProviderChange,
   geminiThinking,
@@ -69,16 +73,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onRunDiagnostic,
   diagnosticResult
 }) => {
-  const [activeCategory, setActiveCategory] = useState<'browser' | 'general' | 'appearance' | 'models' | 'agents' | 'integrations'>('browser');
+  const [activeCategory, setActiveCategory] = useState<'browser' | 'general' | 'appearance' | 'models' | 'agents' | 'integrations'>('general');
   const [searchQuery, setSearchQuery] = useState('');
   
-  const [browserProtection, setBrowserProtection] = useState(false);
-  const [openLocalhost, setOpenLocalhost] = useState(true);
-  const [webSearchEnabled, setWebSearchEnabled] = useState(true);
-  const [httpMode, setHttpMode] = useState<'HTTP/2' | 'HTTP/1.1'>('HTTP/2');
-
   const t = translations[currentLang];
   const isFa = currentLang === 'fa';
+
+  const matches = (...words: string[]) => words.join(' ').toLowerCase().includes(searchQuery.trim().toLowerCase());
+  const toggle = (label: string, value: boolean, update: (next: boolean) => void) => (
+    <div className="mg-preference">
+      <span>{label}</span>
+      <MotionToggle label={label} on={value} onChange={update} />
+    </div>
+  );
 
   return (
     <div
@@ -155,43 +162,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', flex: 1, overflowY: 'auto' }}>
-          <div 
+          {matches(t.general, t.languageSetting, t.submitWithCtrlEnterSetting, isAndroid ? '' : [t.startupRestoreSetting, t.showTipsSetting, t.filterTitle].join(' ')) && <div
             onClick={() => setActiveCategory('general')}
             className="mg-settings-nav hover-bright"
             data-active={activeCategory === 'general' ? 'true' : 'false'}
           >
             <GeneralIcon size={14} />
             <span>{t.general}</span>
-          </div>
+          </div>}
 
-          <div 
+          {matches(t.appearance, t.themeSetting, t.codeWordWrapSetting, t.chatWidthSetting, t.toolDensitySetting, t.reduceTransparencySetting, t.uiZoomSetting, t.codeFontSizeSetting) && <div
             onClick={() => setActiveCategory('appearance')}
             className="mg-settings-nav hover-bright"
             data-active={activeCategory === 'appearance' ? 'true' : 'false'}
           >
             <Palette size={14} />
             <span>{t.appearance}</span>
-          </div>
+          </div>}
 
-          <div 
+          {matches(t.models, isAndroid ? 'DeepSeek' : 'DeepSeek ChatGPT Gemini Z.ai') && <div
             onClick={() => setActiveCategory('models')}
             className="mg-settings-nav hover-bright"
             data-active={activeCategory === 'models' ? 'true' : 'false'}
           >
             <Cpu size={14} />
             <span>{t.models}</span>
-          </div>
+          </div>}
 
-          <div
+          {matches(t.agents, t.autoRunSetting, t.autoPatchSetting) && <div
             onClick={() => setActiveCategory('agents')}
             className="mg-settings-nav hover-bright"
             data-active={activeCategory === 'agents' ? 'true' : 'false'}
           >
             <Bot size={14} />
             <span>{t.agents}</span>
-          </div>
+          </div>}
 
-          <div
+          {!isAndroid && matches('Integrations MCP') && <div
             onClick={() => setActiveCategory('integrations')}
             style={{
               display: 'flex',
@@ -206,31 +213,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             <Plug size={14} />
             <span>Integrations (MCP)</span>
-          </div>
+          </div>}
 
-          <div 
+          {!isAndroid && matches(t.browserNetwork, t.runDiagnostic) && <div
             onClick={() => setActiveCategory('browser')}
             className="mg-settings-nav hover-bright"
             data-active={activeCategory === 'browser' ? 'true' : 'false'}
           >
             <Globe size={14} />
             <span>{t.browserNetwork}</span>
-          </div>
-
-          <div 
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '8px 10px',
-              borderRadius: '6px',
-              color: 'var(--text-dim)',
-              fontSize: '12px'
-            }}
-          >
-            <Code size={14} />
-            <span>{t.codeIntelligence}</span>
-          </div>
+          </div>}
 
           <div 
             onClick={() => alertDialog({ title: t.docs, message: t.docsInfo })}
@@ -328,84 +320,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-subtle)' }}>
-                <div>
-                  <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.browserProtection}</div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.browserProtectionDesc}</div>
-                </div>
-                <MotionToggle
-                  on={browserProtection}
-                  onChange={setBrowserProtection}
-                  label={t.browserProtection}
-                />
-              </div>
-
-              <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-subtle)' }}>
-                <div>
-                  <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.openLocalLinks}</div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.openLocalLinksDesc}</div>
-                </div>
-                <MotionToggle
-                  on={openLocalhost}
-                  onChange={setOpenLocalhost}
-                  label={t.openLocalLinks}
-                />
-              </div>
-
               <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.openWebLinks}</div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.openWebLinksDesc}</div>
+                  <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.runDiagnostic}</div>
+                  <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.diagnosticDesc}</div>
                 </div>
-                <MotionToggle
-                  on={webSearchEnabled}
-                  onChange={setWebSearchEnabled}
-                  label={t.openWebLinks}
-                />
-              </div>
-            </div>
-
-            <div style={{ marginTop: '8px' }}>
-              <div style={{ fontSize: '12px', color: 'var(--text-dim)', fontWeight: 600, marginBottom: '8px' }}>{t.network}</div>
-              
-              <div className="mg-settings-panel-box">
-                <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-subtle)' }}>
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.httpMode}</div>
-                    <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.httpModeDesc}</div>
-                  </div>
-                  <MotionSegmented<'HTTP/2' | 'HTTP/1.1'>
-                    compact
-                    value={httpMode}
-                    options={['HTTP/2', 'HTTP/1.1'] as const}
-                    onChange={setHttpMode}
-                    labels={{ 'HTTP/2': 'HTTP/2', 'HTTP/1.1': 'HTTP/1.1' }}
-                    minWidth={150}
-                  />
-                </div>
-
-                <div style={{ padding: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: 600 }}>{t.runDiagnostic}</div>
-                    <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>{t.diagnosticDesc}</div>
-                  </div>
-                  <button
-                    onClick={onRunDiagnostic}
-                    style={{
-                      background: 'rgba(255,255,255,0.08)',
-                      border: '1px solid var(--border-subtle)',
-                      color: 'var(--text-main)',
-                      padding: '6px 14px',
-                      borderRadius: '6px',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      cursor: 'pointer'
-                    }}
-                    className="mg-btn-primary"
-                  >
-                    {t.runDiagnosticBtn}
-                  </button>
-                </div>
+                <button
+                  onClick={onRunDiagnostic}
+                  style={{
+                    background: 'rgba(255,255,255,0.08)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-main)',
+                    padding: '6px 14px',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                  className="mg-btn-primary"
+                >
+                  {t.runDiagnosticBtn}
+                </button>
               </div>
             </div>
           </div>
@@ -431,6 +366,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   minWidth={160}
                 />
               </div>
+              {!isAndroid && toggle(t.startupRestoreSetting, settings.startupRestore === 'default',
+                restore => onUpdateSettings({ startupRestore: restore ? 'default' : 'clean' }))}
+              {!isAndroid && toggle(t.showTipsSetting, settings.showTips, showTips => onUpdateSettings({ showTips }))}
+              {!isAndroid && <div className="mg-preference">
+                <button className="mg-btn-primary" type="button" onClick={onManageFilters}>{t.filterTitle}</button>
+              </div>}
+              {toggle(t.submitWithCtrlEnterSetting, settings.submitWithCtrlEnter,
+                submitWithCtrlEnter => onUpdateSettings({ submitWithCtrlEnter }))}
             </div>
           </div>
         )}
@@ -515,6 +458,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div style={{ fontSize: '10.5px', color: '#4b5563', marginTop: '2px' }}>{t.themeLightDesc}</div>
                 </div>
               </div>
+            </div>
+            <div className="mg-settings-panel-box">
+              <div className="mg-preference">
+                <span>{t.toolDensitySetting}</span>
+                <MotionSegmented value={settings.toolDensity} options={['compact', 'detailed'] as const}
+                  labels={{ compact: t.densityCompact, detailed: t.densityDetailed }}
+                  onChange={toolDensity => onUpdateSettings({ toolDensity })} />
+              </div>
+              <div className="mg-preference">
+                <span>{t.chatWidthSetting}</span>
+                <MotionSegmented value={settings.chatWidth} options={['narrow', 'default', 'wide'] as const}
+                  labels={{ narrow: t.widthNarrow, default: t.widthDefault, wide: t.widthWide }}
+                  onChange={chatWidth => onUpdateSettings({ chatWidth })} />
+              </div>
+              {toggle(t.codeWordWrapSetting, settings.codeWordWrap, codeWordWrap => onUpdateSettings({ codeWordWrap }))}
+              {toggle(t.reduceTransparencySetting, settings.reduceTransparency,
+                reduceTransparency => onUpdateSettings({ reduceTransparency }))}
+              <label className="mg-preference">
+                {t.uiZoomSetting} · {settings.uiZoom}%
+                <input type="range" min={80} max={125} value={settings.uiZoom}
+                  onChange={e => onUpdateSettings({ uiZoom: e.target.valueAsNumber })} />
+              </label>
+              <label className="mg-preference">
+                {t.codeFontSizeSetting} · {settings.codeFontSize}px
+                <input type="range" min={10} max={20} value={settings.codeFontSize}
+                  onChange={e => onUpdateSettings({ codeFontSize: e.target.valueAsNumber })} />
+              </label>
             </div>
           </div>
         )}

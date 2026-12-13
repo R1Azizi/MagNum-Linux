@@ -104,6 +104,7 @@ export interface InspectionCapabilities {
 
 export interface ExecutionState {
   event: 'execution_state';
+  settings?: { readAccess: 'workspace'; startupRestore?: AppSettings['startupRestore']; ignoredPatterns?: string[] };
   run: RunDescriptor | null;
   session: SessionSnapshot | null;
   pendingPatches: EditSummary[];
@@ -242,3 +243,17 @@ export interface GitChange { file: string; original?: string; state: string; }
 export type GitResult =
   | { status: 'ready'; files?: GitChange[]; root?: string; diff?: DiffLineData[]; truncated?: boolean }
   | { status: 'no-workspace' | 'non-git' | 'unavailable' | 'error'; message?: string };
+
+/** Supported subset of the upstream v1 preferences. */
+export interface AppSettings {
+  showTips: boolean;
+  startupRestore: 'default' | 'clean';
+  toolDensity: 'compact' | 'detailed';
+  chatWidth: 'narrow' | 'default' | 'wide';
+  codeWordWrap: boolean;
+  reduceTransparency: boolean;
+  uiZoom: number;
+  codeFontSize: number;
+  submitWithCtrlEnter: boolean;
+  readAccess: 'workspace';
+}

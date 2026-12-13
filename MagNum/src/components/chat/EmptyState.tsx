@@ -76,6 +76,8 @@ interface EmptyStateProps {
   onHideProvider: (p: ProviderName) => void;
   onDisconnectProvider: (p: ProviderName) => void;
   providerLocked?: boolean;
+  submitWithCtrlEnter?: boolean;
+  showTips?: boolean;
   lang?: Language;
 }
 
@@ -109,6 +111,8 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   onHideProvider,
   onDisconnectProvider,
   providerLocked = false,
+  submitWithCtrlEnter = false,
+  showTips = true,
   lang = 'en'
 }) => {
   const t = translations[lang];
@@ -183,7 +187,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
     if (!isAndroid && e.key === '/' && inputVal.trim() === '') {
       setIsMenuOpen(true);
     }
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing && (submitWithCtrlEnter ? e.ctrlKey || e.metaKey : !e.shiftKey)) {
       e.preventDefault();
       handleSend();
     }
@@ -591,7 +595,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
             </div>
           </div>
 
-          {!isAndroid && <>
+          {!isAndroid && showTips && <>
           <div dir={isFa ? 'rtl' : 'ltr'} style={{ display: 'flex', gap: '8px', marginTop: '12px', flexWrap: 'wrap', justifyContent: 'center' }}>
             <button className="prompt-chip" onClick={() => selectSkill(skillsList.find(s => s.id === 'plan')!)}>
               {t.planNewIdea} <span dir="ltr" style={{ opacity: 0.5, fontSize: '10px' }}>⇥ Tab</span>

@@ -946,3 +946,117 @@ test('desktop updater calls the native Windows flow and bypasses Linux and Andro
     });
   }
 });
+
+test('desktop restores validated preferences and accepts newer settings on reconnect', async t => {
+  const ui = await openUI(t, {}, () => {
+    window.__TAURI_INTERNALS__ = { invoke: async command =>
+      command.includes('backend_port') ? 5454 : command === 'read_ws_token' ? 'a'.repeat(64) : null };
+    if (!sessionStorage.seeded) {
+      sessionStorage.seeded = 'yes';
+      Object.assign(localStorage, {
+        magnum_autopatch: '0', magnum_cmdapproval: '1', magnum_lang: 'en', magnum_theme: 'light',
+        magnum_default_provider: 'zai', magnum_zai_thinking: 'max', magnum_chatgpt_think: '0',
+        magnum_deepseek_deepthink: '0', magnum_gemini_thinking: 'invalid', magnum_ignored_list: '["cache"]',
+        magnum_app_settings_v1: JSON.stringify({ chatWidth: 'unknown', readAccess: 'system',
+          codeFontSize: 'huge', uiZoom: 999, startupRestore: 'invalid', codeWordWrap: 'false' })
+      });
+    }
+    window.actions = [];
+    window.settings = {};
+    window.WebSocket = class {
+      static OPEN = 1;
+      readyState = 1;
+      constructor() {
+        window.socket = this;
+        setTimeout(() => {
+          this.onopen?.();
+          this.emit({ event: 'execution_state', settings: window.settings, run: null,
+            pendingPatches: [], capabilities: { runActivity: true, gitChanges: true } });
+          this.emit({ event: 'deep_think_status', enabled: true });
+          this.emit({ event: 'chatgpt_think_status', initial: true, enabled: true });
+          this.emit({ event: 'thinking_level', initial: true, level: 'low' });
+        }, 0);
+      }
+      emit(packet) { this.onmessage?.({ data: JSON.stringify(packet) }); }
+      send(raw) {
+        const data = JSON.parse(raw);
+        window.actions.push(data);
+        if (data.action === 'update_settings' || data.action === 'update_ignored_list') {
+          Object.assign(window.settings, data.settings ?? { ignoredPatterns: data.ignored });
+          this.emit({ event: 'settings_updated', settings: window.settings });
+        }
+      }
+      close() { this.readyState = 3; this.onclose?.(); }
+    };
+  });
+  if (!ui) return;
+  await ui.waitForFunction(() => window.actions.some(a => a.action === 'update_ignored_list'));
+  const actions = await ui.evaluate(() => Object.fromEntries(window.actions.map(a => [a.action, a])));
+  assert.deepEqual(actions.update_ignored_list.ignored, ['cache']);
+  assert.equal(actions.set_default_provider.provider, 'zai');
+  assert.equal(actions.set_language.lang, 'en');
+  assert.equal(actions.set_zai_thinking.level, 'max');
+  assert.equal(actions.set_thinking_level.level, 'medium');
+  assert.equal(actions.set_chatgpt_think.enabled, false);
+  assert.equal(actions.set_deep_think.enabled, false);
+  assert.equal(actions.update_settings, undefined);
+  const vars = () => ui.evaluate(() => ['--chat-max-width', '--code-font-size', '--code-white-space']
+    .map(key => document.documentElement.style.getPropertyValue(key)));
+  assert.deepEqual(await vars(), ['780px', '12px', 'pre']);
+  await ui.getByRole('button', { name: 'View', exact: true }).click();
+  await ui.locator('.dropdown-item').getByText('Settings & Filters', { exact: true }).click();
+  const restore = ui.getByRole('switch', { name: 'Restore the last workspace at startup' });
+  await restore.click();
+  await ui.waitForFunction(() => window.settings.startupRestore === 'clean');
+  await ui.getByRole('button', { name: 'Customize Ignored Items' }).click();
+  const pattern = ui.getByPlaceholder('Folder or file name (e.g. .git)');
+  await pattern.fill('vendor');
+  await pattern.press('Enter');
+  await ui.waitForFunction(() => window.settings.ignoredPatterns.includes('vendor'));
+  await pattern.press('Escape');
+  await pattern.waitFor({ state: 'hidden' });
+  await ui.getByText('Appearance', { exact: true }).click();
+  await ui.getByRole('switch', { name: 'Wrap code blocks' }).click();
+  await ui.waitForFunction(() => document.documentElement.style.getPropertyValue('--code-white-space') === 'pre-wrap');
+  const saved = await ui.evaluate(() => JSON.parse(localStorage.magnum_app_settings_v1));
+  assert.equal(saved.readAccess, 'workspace');
+  assert.equal(saved.uiZoom, 125);
+  assert.ok(await ui.evaluate(() => document.querySelector('.app-shell').getBoundingClientRect().bottom <= innerHeight + 1));
+  assert.equal(saved.startupRestore, 'clean');
+  await ui.locator('aside').getByText('Models', { exact: true }).click();
+  assert.equal(await ui.getByRole('switch', { name: 'DeepThink', exact: true }).getAttribute('aria-checked'), 'false');
+  await ui.evaluate(() => {
+    window.actions = [];
+    window.settings = { startupRestore: 'default', ignoredPatterns: ['newer'] };
+    window.socket.close();
+  });
+  await ui.waitForFunction(() => localStorage.magnum_ignored_list === '["newer"]');
+  assert.equal(await ui.evaluate(() => window.actions.some(a => a.action.startsWith('update_'))), false);
+  assert.equal(await ui.evaluate(() => window.actions.find(a => a.action === 'set_chatgpt_think').enabled), false);
+  assert.equal(await ui.evaluate(() => window.actions.find(a => a.action === 'set_thinking_level').level), 'medium');
+  assert.equal(await ui.evaluate(() => JSON.parse(localStorage.magnum_app_settings_v1).startupRestore), 'default');
+  await ui.reload();
+  await ui.waitForFunction(() => document.documentElement.style.getPropertyValue('--code-white-space') === 'pre-wrap');
+  assert.deepEqual(await ui.evaluate(() => [localStorage.magnum_autopatch, localStorage.magnum_cmdapproval,
+    localStorage.magnum_theme]), ['0', '1', 'light']);
+});
+
+test('Android restores chat and local appearance without desktop controls', async t => {
+  const ui = await openUI(t, { userAgent: androidUA }, androidHistoryUI);
+  if (!ui) return;
+  await ui.waitForFunction(() => window.historyPackets.some(e => e.sessionId === 'original'));
+  await ui.evaluate(() => {
+    localStorage.magnum_app_settings_v1 = '{broken';
+    localStorage.magnum_ignored_list = '[false]';
+  });
+  await ui.reload();
+  await ui.getByRole('button', { name: 'View', exact: true }).click();
+  await ui.locator('.dropdown-item').getByText('Settings & Filters', { exact: true }).click();
+  const settings = ui.getByRole('dialog', { name: 'Settings & Filters' });
+  assert.equal(await settings.getByText(/Restore the last workspace|Integrations \(MCP\)|Browser & Network/).count(), 0);
+  await settings.getByText('Appearance', { exact: true }).first().click();
+  await settings.getByRole('switch', { name: 'Reduce transparency' }).click();
+  await ui.reload();
+  await ui.waitForFunction(() => document.documentElement.dataset.reduceTransparency === 'true'
+    && window.historyPackets.some(e => e.sessionId === 'original'));
+});

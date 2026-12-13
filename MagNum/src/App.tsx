@@ -112,7 +112,7 @@ export default function App() {
   }, [autoApplyPatch]);
   const [requireCommandApproval, setRequireCommandApproval] = useState<boolean>(() => {
     const saved = localStorage.getItem('magnum_cmdapproval');
-    return saved === null ? true : saved === '1'; 
+    return saved !== '0';
   });
   useEffect(() => {
     localStorage.setItem('magnum_cmdapproval', requireCommandApproval ? '1' : '0');
@@ -127,16 +127,8 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
   return localStorage.getItem('magnum_theme') === 'light' ? 'light' : 'dark';
 });
 
-  const [ignoredPatterns, setIgnoredPatterns] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('magnum_ignored_list');
-      return saved ? JSON.parse(saved) : ['node_modules', '.git', 'dist', 'build', '.next'];
-    } catch {
-      return ['node_modules', '.git', 'dist', 'build', '.next'];
-    }
-  });
-
   const {
+    appSettings, updateAppSettings, ignoredPatterns, updateIgnoredPatterns,
     activeWorkspace,
     inspectorCapabilities, engineConnected, inspectionRevision, requestInspector, localActivity,
     fileTree, fileTreeTruncated, androidPreview, openAndroidPreview, controlAndroidPreview,
@@ -262,7 +254,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || isFilterModalOpen) return;
       if (isSettingsOpen) {
         if (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.key === ',')) {
           e.preventDefault();
@@ -292,7 +284,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [compactLayout, closeDrawer, toggleSidebar, toggleRightPanel, openRightTab, isSettingsOpen, openSettings, closeSettings]);
+  }, [compactLayout, closeDrawer, toggleSidebar, toggleRightPanel, openRightTab, isFilterModalOpen, isSettingsOpen, openSettings, closeSettings]);
 
 
 
@@ -412,6 +404,8 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
             {cooldownMinutes > 0 && <p role="status" dir="auto" className="provider-warning">{t.providerCooldown(getProviderDisplayName(selectedProvider), cooldownMinutes)}</p>}
             {!currentSessionId && messages.length === 0 && !isRunning && !streamingState ? (
               <EmptyState
+                showTips={appSettings.showTips}
+                submitWithCtrlEnter={appSettings.submitWithCtrlEnter}
                 key={selectedProvider + composerSequence}
                 sendBlocked={sendBlocked}
                 repoName={repoName}
@@ -460,6 +454,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
               />
             ) : (
               <MessageList
+                  detailed={appSettings.toolDensity === 'detailed'}
                   sessionTitle={stripSkillPrefix(messages[0]?.text || '').slice(0, 30) || t.defaultSessionTitle}
                   repoName={repoName}
                   messages={messages}
@@ -485,6 +480,7 @@ isRunning={isRunning}
                     sessionId={currentSessionId}
                     inputBar={
                       <ChatInputBar
+                        submitWithCtrlEnter={appSettings.submitWithCtrlEnter}
                         key={currentSessionId || selectedProvider}
                         sendBlocked={sendBlocked}
                         onSelectProvider={setSelectedProvider}
@@ -582,6 +578,9 @@ isRunning={isRunning}
         {isSettingsOpen && (
           <div className="settings-overlay mg-fade-in" role="dialog" aria-label={t.filterSettings} ref={settingsOverlay}>
             <SettingsView
+              settings={appSettings}
+              onUpdateSettings={updateAppSettings}
+              onManageFilters={() => setIsFilterModalOpen(true)}
               compact={compactLayout}
               defaultProvider={defaultProvider}
               onDefaultProviderChange={handleDefaultProviderChange}
@@ -613,11 +612,7 @@ isRunning={isRunning}
         isOpen={isFilterModalOpen}
         ignoredPatterns={ignoredPatterns}
         onClose={() => setIsFilterModalOpen(false)}
-        onUpdateFilters={(list) => {
-          setIgnoredPatterns(list);
-          localStorage.setItem('magnum_ignored_list', JSON.stringify(list));
-          sendAction('update_ignored_list', { ignored: list, path: activeWorkspace });
-        }}
+        onUpdateFilters={updateIgnoredPatterns}
         lang={language}
       />
       <AppDialogHost lang={language} />

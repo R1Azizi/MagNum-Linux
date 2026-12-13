@@ -51,7 +51,34 @@ const WS_SECRET_TOKEN = crypto.randomBytes(32).toString('hex');
 const TOKEN_FILE = path.join(DATA_DIR, '.ws-token');
 
 const DEFAULT_IGNORED = ['node_modules', '.git', 'dist', 'build', '.next', 'magnum-profile', 'target', '.kilo', '.clinerules'];
-let activeIgnoredList = [...DEFAULT_IGNORED];
+// Only persist settings consumed by the desktop engine. Undefined keys can
+// be seeded once from a pre-sync WebView profile.
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+function validPatterns(value) {
+  return Array.isArray(value) && value.every(item => typeof item === 'string' && item.length > 0);
+}
+function loadSettings() {
+  const settings = { readAccess: 'workspace' };
+  try {
+    const saved = JSON.parse(fsSync.readFileSync(SETTINGS_FILE, 'utf8'));
+    if (['clean', 'default'].includes(saved?.startupRestore)) settings.startupRestore = saved.startupRestore;
+    if (validPatterns(saved?.ignoredPatterns)) settings.ignoredPatterns = saved.ignoredPatterns;
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn('Invalid or unreadable desktop settings, using defaults');
+  }
+  return settings;
+}
+let appSettings = loadSettings();
+let activeIgnoredList = appSettings.ignoredPatterns ?? [...DEFAULT_IGNORED];
+
+function persistSettings(patch) {
+  const next = { ...appSettings, ...patch };
+  const temp = SETTINGS_FILE + '.tmp';
+  fsSync.writeFileSync(temp, JSON.stringify(next), { mode: 0o600 });
+  fsSync.renameSync(temp, SETTINGS_FILE);
+  appSettings = next;
+  broadcast({ event: 'settings_updated', settings: next });
+}
 const MAX_PROMPT_ATTACHMENTS = 10;
 const PROMPT_CHAR_LIMITS = { deepseek: 65000, gemini: 250000, chatgpt: 65000, zai: 150000 };
 
@@ -459,6 +486,7 @@ async function saveLastWorkspace(p) {
   } catch {}
 }
 async function restoreLastWorkspace() {
+  if (appSettings.startupRestore === 'clean') return;
   try {
     const raw = await fs.readFile(LAST_WS_FILE, 'utf-8');
     const { path: p } = JSON.parse(raw);
@@ -2086,7 +2114,7 @@ async function executePrompt(data, run) {
   if (currentTools && Array.isArray(data.excludedPaths)) {
     currentTools.setExcludedPaths(data.excludedPaths);
   }
-  if (currentTools && Array.isArray(data.ignoredPatterns)) {
+  if (currentTools && validPatterns(data.ignoredPatterns)) {
     currentTools.setIgnoredPatterns(data.ignoredPatterns);
   }
 
@@ -2521,7 +2549,7 @@ wss.on('connection', (ws) => {
   let navigationGeneration = 0;
   let requestedNavigationId;
   const runningSession = activeRun?.sessionId ? sessionStore.loadSession(activeRun.sessionId, 30) : null;
-  ws.send(JSON.stringify({ event: 'execution_state', session: runningSession, run: activeRun && describeRun(activeRun), commandId: termShell?.id || null, cwd: termCwd,
+  ws.send(JSON.stringify({ event: 'execution_state', settings: appSettings, session: runningSession, run: activeRun && describeRun(activeRun), commandId: termShell?.id || null, cwd: termCwd,
     pendingPatches: pendingPatch?.summaries || [], pendingCommand: pendingCommand?.command || null,
     captcha: activeRun?.captchaActive || verificationPage ? { active: true, message: tS('captchaWait') } : null,
     capabilities: { runActivity: true, gitChanges: true } }));
@@ -3028,14 +3056,19 @@ wss.on('connection', (ws) => {
           }
         }
 
+    if (data.action === 'update_settings') {
+      const mode = data.settings?.startupRestore;
+      if (mode === 'default' || mode === 'clean') persistSettings({ startupRestore: mode });
+      return;
+    }
     if (data.action === 'update_ignored_list') {
-      if (Array.isArray(data.ignored)) {
-        activeIgnoredList = data.ignored;
-      }
+      if (!validPatterns(data.ignored)) return;
+      persistSettings({ ignoredPatterns: data.ignored });
+      activeIgnoredList = data.ignored;
       if (currentTools) {
         currentTools.setIgnoredPatterns(activeIgnoredList);
       }
-      const targetPath = data.path || (currentTools && currentTools.workspaceDir);
+      const targetPath = currentTools?.workspaceDir;
       if (targetPath) {
         try {
           const tree = await scanWorkspaceTree(targetPath, '', 6, activeIgnoredList);
@@ -3208,8 +3241,8 @@ wss.on('connection', (ws) => {
     if (Date.now() < zaiRateCooldownUntil) {
       ws.send(JSON.stringify({ event: 'zai_rate_limit', until: zaiRateCooldownUntil }));
     }
-    ws.send(JSON.stringify({ event: 'thinking_level', level: geminiThinkingLevel }));
-    ws.send(JSON.stringify({ event: 'chatgpt_think_status', enabled: chatgptThinkEnabled }));
+    ws.send(JSON.stringify({ event: 'thinking_level', initial: true, level: geminiThinkingLevel }));
+    ws.send(JSON.stringify({ event: 'chatgpt_think_status', initial: true, enabled: chatgptThinkEnabled }));
     if (currentTools) {
       try {
         const tree = await scanWorkspaceTree(currentTools.workspaceDir);

@@ -39,6 +39,7 @@ interface ChatInputBarProps {
   onToggleChatgptThink?: () => void;
   onShowBrowser?: () => void;
   onHideBrowser?: () => void;
+  submitWithCtrlEnter?: boolean;
   lang?: Language;
 }
 
@@ -64,6 +65,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
   onToggleChatgptThink,
   onShowBrowser,
   onHideBrowser,
+  submitWithCtrlEnter = false,
   lang = 'en'
 }) => {
   const t = translations[lang];
@@ -197,7 +199,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing && (submitWithCtrlEnter ? e.ctrlKey || e.metaKey : !e.shiftKey)) {
       e.preventDefault();
       if (isRunning || sendBlocked) return;
       submit();
@@ -248,7 +250,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
         style={{
           '--pc-rgb': PROVIDER_RGB[provider ?? 'deepseek'],
           width: '100%',
-          maxWidth: 780,
+          maxWidth: 'var(--chat-max-width, 780px)',
           background: 'var(--bg-surface)',
           border: isDragging ? '1px dashed var(--accent-green)' : '1px solid var(--border-subtle)',
           borderRadius: 22,
@@ -429,7 +431,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
           </div>
         </div>
       </div>
-      <div style={{ width: '100%', maxWidth: 780, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', fontSize: 11, color: 'var(--text-dim)' }}>
+      <div style={{ width: '100%', maxWidth: 'var(--chat-max-width, 780px)', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', fontSize: 11, color: 'var(--text-dim)' }}>
         <RefreshCw size={11} className="hover-bright" style={{ cursor: 'pointer' }} />
       </div>
     </div>
