@@ -35,7 +35,8 @@ async function withEngine(dir, check) {
   const token = path.join(dir, '.ws-token');
   fs.rmSync(token, { force: true });
   const server = spawn(process.execPath, ['server.js'], {
-    cwd: backend, env: { ...process.env, MAGNUM_DATA_DIR: dir, MAGNUM_BACKEND_PORT: '0' },
+    cwd: backend,
+    env: { ...process.env, MAGNUM_DATA_DIR: dir, MAGNUM_BACKEND_PORT: '0', MAGNUM_CDP_PORT: '0' },
     stdio: ['ignore', 'ignore', 'inherit']
   });
   const exit = once(server, 'exit');
@@ -62,6 +63,31 @@ async function withEngine(dir, check) {
     await exit;
   }
 }
+
+test('Linux browser info uses the latest page snapshot without CDP', { skip: process.platform !== 'linux' }, async t => {
+  const { dir } = fixture(t);
+  await withEngine(dir, async () => {
+    const port = fs.readFileSync(path.join(dir, '.backend-port'), 'utf8');
+    const base = `http://127.0.0.1:${port}/api`;
+    const info = async () => {
+      const response = await fetch(`${base}/browser-info`);
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    assert.deepEqual(await info(), { url: '', title: '' });
+
+    for (const [pathname, title] of [['/', 'Start'], ['/landing', 'Link destination'], ['/redirected', '']]) {
+      const url = `http://127.0.0.1:18092${pathname}`;
+      const response = await fetch(`${base}/browser-sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ url, title, text: 'Fixture page text' })
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual(await info(), { url, title });
+    }
+  });
+});
 
 test('desktop validates settings before restore, persists filters and preserves a clean profile', async t => {
   const { dir, workspace } = fixture(t);

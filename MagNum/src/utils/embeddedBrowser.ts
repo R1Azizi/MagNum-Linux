@@ -1,7 +1,11 @@
 import { Webview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LogicalPosition, LogicalSize } from '@tauri-apps/api/dpi';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { isAndroid } from './platform';
+
+const usesWebKitGTK = isTauri() && !isAndroid && /Linux/i.test(navigator.userAgent);
+type BrowserSnapshot = { url: string; title: string; text: string };
 
 export interface EmbeddedRect { x: number; y: number; width: number; height: number; }
 
@@ -13,6 +17,16 @@ class EmbeddedBrowserManager {
   private activeUrl: string = 'https://www.google.com/?hl=fa';
   private resizeSuspended = false;
   private backendPort: number = 5454;
+  private linuxOperations = Promise.resolve();
+  private navigationVersion = 0;
+  private readingSnapshot = false;
+
+  // Serialize GTK placement and destruction with navigation and resize events.
+  private queueLinuxOperation<T>(operation: () => Promise<T>): Promise<T> {
+    const next = this.linuxOperations.then(operation);
+    this.linuxOperations = next.then(() => {}, () => {});
+    return next;
+  }
 
   public setPort(port: number): void {
     if (port > 0) this.backendPort = port;
@@ -29,6 +43,8 @@ class EmbeddedBrowserManager {
   }
 
   async ensure(): Promise<Webview> {
+    if (usesWebKitGTK && this.webview) return this.webview;
+
     // Always re-validate the cached reference; the webview may have been closed
     // (by user or by us) and reusing a dead reference causes silent failures.
     if (this.webview) {
@@ -81,6 +97,10 @@ class EmbeddedBrowserManager {
 
   beginResize(): void {
     this.resizeSuspended = true;
+    if (usesWebKitGTK) {
+      void this.hide();
+      return;
+    }
     if (this.webview && this.isVisible) {
       this.webview.hide().catch(() => {});
       this.isVisible = false;
@@ -95,13 +115,27 @@ class EmbeddedBrowserManager {
     this.currentRect = rect;
     if (this.resizeSuspended) return;
 
+    if (usesWebKitGTK) {
+      return this.queueLinuxOperation(async () => {
+        if (this.resizeSuspended) return;
+        const wv = await this.ensure();
+        const { x, y, width, height } = this.currentRect;
+        await invoke('place_embedded_browser', {
+          x: Math.round(x), y: Math.round(y),
+          width: Math.round(width), height: Math.round(height)
+        });
+        if (!this.isVisible && !this.resizeSuspended) {
+          await wv.show();
+          this.isVisible = true;
+        }
+      });
+    }
+
     const wv = await this.ensure();
     const rx = Math.max(0, Math.round(rect.x)), ry = Math.max(0, Math.round(rect.y));
     const rw = Math.max(10, Math.round(rect.width)), rh = Math.max(10, Math.round(rect.height));
     await wv.setPosition(new LogicalPosition(rx, ry));
     await wv.setSize(new LogicalSize(rw, rh));
-    // Linux: child webviews are stacked in a GtkBox; overlay them via a native command.
-    await invoke('place_embedded_browser', { x: rx, y: ry, width: rw, height: rh }).catch(() => {});
     if (!this.isVisible) {
       await wv.show().catch(() => {});
       this.isVisible = true;
@@ -110,6 +144,12 @@ class EmbeddedBrowserManager {
   }
 
   async hide(): Promise<void> {
+    if (usesWebKitGTK) {
+      return this.queueLinuxOperation(async () => {
+        this.isVisible = false;
+        await this.webview?.hide().catch(() => {});
+      });
+    }
     this.isVisible = false;
     try {
       if (!this.webview) {
@@ -126,6 +166,17 @@ class EmbeddedBrowserManager {
 
   /** Fully destroy the embedded webview (used when the browser panel closes). */
   async close(): Promise<void> {
+    if (usesWebKitGTK) {
+      const version = this.navigationVersion;
+      return this.queueLinuxOperation(async () => {
+        this.isVisible = false;
+        if (!this.webview) return;
+        await this.webview.hide().catch(() => {});
+        const url = await invoke<string | null>('close_embedded_browser');
+        this.webview = null;
+        if (version === this.navigationVersion) this.acceptPageUrl(url);
+      });
+    }
     this.isVisible = false;
     this.creating = null;
     this.stopSyncLoop();
@@ -146,6 +197,8 @@ class EmbeddedBrowserManager {
 
   /** Called when the panel opens: ensures a live webview and shows it. */
   async reconnect(rect: EmbeddedRect): Promise<void> {
+    if (usesWebKitGTK) return this.showIn(rect);
+
     // If the cached webview is dead, close it defensively and rebuild.
     if (this.webview) {
       try {
@@ -169,6 +222,8 @@ class EmbeddedBrowserManager {
   }
 
   async openLink(url: string) {
+    if (usesWebKitGTK) return this.navigate(url);
+
     // When the drawer is closed, let its next mount own webview creation.
     if (!this.webview && !this.creating) {
       this.activeUrl = url;
@@ -182,6 +237,14 @@ class EmbeddedBrowserManager {
     if (!url) return;
     this.activeUrl = url;
     window.dispatchEvent(new Event('magnum:browser-url'));
+    if (usesWebKitGTK) {
+      const version = ++this.navigationVersion;
+      return this.queueLinuxOperation(async () => {
+        if (this.webview && version === this.navigationVersion) {
+          await invoke('navigate_embedded_browser', { url });
+        }
+      });
+    }
     if (this.creating) await this.creating.catch(() => {});
     if (url !== this.activeUrl) return;
 
@@ -210,10 +273,6 @@ class EmbeddedBrowserManager {
 
     if (url !== this.activeUrl || this.resizeSuspended) return;
     const newWv = await this.ensure();
-    await invoke('place_embedded_browser', {
-      x: Math.max(0, Math.round(this.currentRect.x)), y: Math.max(0, Math.round(this.currentRect.y)),
-      width: Math.max(10, Math.round(this.currentRect.width)), height: Math.max(10, Math.round(this.currentRect.height))
-    }).catch(() => {});
     if (this.isVisible) {
       await newWv.show().catch(() => {});
     }
@@ -221,11 +280,7 @@ class EmbeddedBrowserManager {
   }
 
   /**
-   * ★ Linux Tauri uses WebKitGTK, so the backend cannot CDP-attach to this
-   *   webview. Instead we inject a script that pushes (url, title, text) to
-   *   /api/browser-sync periodically — which the backend's `read_page` falls
-   *   back to whenever CDP is unavailable. This is what lets the agent "see"
-   *   the tab the user has opened in the panel.
+   * Legacy page snapshot bridge for the non-GTK webview path.
    */
   private syncUnlisten: (() => void) | null = null;
 
@@ -340,14 +395,41 @@ class EmbeddedBrowserManager {
     return { u: this.activeUrl, t: 'Browser' };
   }
 
+  private acceptPageUrl(url?: string | null): void {
+    if (url && url !== 'about:blank') this.activeUrl = url;
+  }
+
+  private async syncLinuxPage(): Promise<void> {
+    const wv = this.webview;
+    if (!wv || !this.isVisible || this.readingSnapshot) return;
+
+    this.readingSnapshot = true;
+    const version = this.navigationVersion;
+    try {
+      const page = await invoke<BrowserSnapshot | null>('read_embedded_browser');
+      if (!page || this.webview !== wv || !this.isVisible || version !== this.navigationVersion) return;
+      this.acceptPageUrl(page.url);
+      const port = await this.getPort();
+      await fetch(`http://127.0.0.1:${port}/api/browser-sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify(page)
+      });
+    } catch {
+      // The webview can close or start loading a new document during the poll.
+    } finally {
+      this.readingSnapshot = false;
+    }
+  }
+
   async syncPageContent(): Promise<void> {
+    if (usesWebKitGTK) return this.syncLinuxPage();
+
     const port = await this.getPort();
     try {
       const res = await fetch(`http://127.0.0.1:${port}/api/browser-info`);
       const data = await res.json();
-      if (data && data.url && data.url !== 'about:blank') {
-        this.activeUrl = data.url;
-      }
+      this.acceptPageUrl(data?.url);
     } catch {}
   }
 }

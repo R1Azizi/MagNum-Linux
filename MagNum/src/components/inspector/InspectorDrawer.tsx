@@ -331,19 +331,21 @@ const BrowserPanel: React.FC<{ lang?: Language }> = ({ lang = 'en' }) => {
       window.removeEventListener('resize', onWinResize);
       // Fully destroy the webview when the browser panel unmounts so no orphan
       // window is left behind and reopening re-creates a fresh one.
-      embeddedBrowser.close();
+      void embeddedBrowser.close().catch(console.warn);
     };
   }, [syncRect]);
 
   useEffect(() => {
+    let alive = true;
     const iv = setInterval(async () => {
-      try {
-        const u = embeddedBrowser.getActiveUrl();
-        if (u && !addrFocused.current) setAddr(u);
-        embeddedBrowser.syncPageContent();
-      } catch {}
+      await embeddedBrowser.syncPageContent();
+      const url = embeddedBrowser.getActiveUrl();
+      if (alive && url && !addrFocused.current) setAddr(url);
     }, 1500);
-    return () => clearInterval(iv);
+    return () => {
+      alive = false;
+      clearInterval(iv);
+    };
   }, []);
 
   const submit = async () => {

@@ -963,7 +963,10 @@ server.on('request', async (req, res) => {
       }
     } catch {}
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ url: '', title: '' }));
+    const { url, title } = process.platform === 'linux'
+      ? latestBrowserPage
+      : { url: '', title: '' };
+    res.end(JSON.stringify({ url, title }));
     return;
   }
 

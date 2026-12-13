@@ -102,12 +102,14 @@ fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// On Linux, Tauri packs child webviews into the window's vertical GtkBox, so they
-/// stack *below* the main webview instead of floating over it. Re-parent the embedded
-/// browser into a GtkOverlay on top of the main webview and position it with margins.
+#[cfg(target_os = "linux")]
+const EMBEDDED_BROWSER_LABEL: &str = "magnum-embedded-browser";
+
+/// Tauri adds each GTK child webview to the window's vertical box. Keep the
+/// overlay with the main view so a newly opened browser can join it again.
 #[cfg(target_os = "linux")]
 #[tauri::command]
-fn place_embedded_browser(
+async fn place_embedded_browser(
     app: tauri::AppHandle,
     x: i32,
     y: i32,
@@ -116,49 +118,112 @@ fn place_embedded_browser(
 ) -> Result<(), String> {
     use gtk::prelude::*;
 
-    let wv = app
-        .get_webview("magnum-embedded-browser")
-        .ok_or_else(|| "embedded browser not found".to_string())?;
+    let wv = embedded_browser(&app)?;
+    let (placed, mut result) = tauri::async_runtime::channel(1);
     wv.with_webview(move |pv| {
         let child: gtk::Widget = pv.inner().upcast();
         let Some(parent) = child.parent() else { return };
-
-        let overlay = if let Ok(ov) = parent.clone().downcast::<gtk::Overlay>() {
-            ov
-        } else if let Ok(vbox) = parent.downcast::<gtk::Box>() {
-            let main = vbox
-                .children()
-                .into_iter()
-                .find(|c| *c != child && c.type_().name() == "WebKitWebView");
-            let Some(main) = main else { return };
-            let ov = gtk::Overlay::new();
-            vbox.remove(&main);
-            vbox.remove(&child);
-            ov.add(&main);
-            ov.add_overlay(&child);
-            ov.set_overlay_pass_through(&child, false);
-            vbox.pack_start(&ov, true, true, 0);
-            ov.show();
-            main.show();
-            ov
-        } else {
-            return;
-        };
-        let _ = overlay;
 
         child.set_halign(gtk::Align::Start);
         child.set_valign(gtk::Align::Start);
         child.set_margin_start(x.max(0));
         child.set_margin_top(y.max(0));
         child.set_size_request(width.max(10), height.max(10));
+
+        if !parent.is::<gtk::Overlay>() {
+            let Ok(vbox) = parent.downcast::<gtk::Box>() else {
+                return;
+            };
+            let siblings = vbox.children();
+            let overlay = siblings.iter().find_map(|widget| {
+                let overlay = widget.downcast_ref::<gtk::Overlay>()?;
+                overlay
+                    .child()
+                    .filter(|main| main.type_().name() == "WebKitWebView")?;
+                Some(overlay.clone())
+            });
+            let overlay = if let Some(overlay) = overlay {
+                overlay
+            } else {
+                let Some(main) = siblings
+                    .iter()
+                    .find(|widget| **widget != child && widget.type_().name() == "WebKitWebView")
+                else {
+                    return;
+                };
+                let overlay = gtk::Overlay::new();
+                vbox.remove(main);
+                overlay.add(main);
+                vbox.pack_start(&overlay, true, true, 0);
+                overlay.show();
+                overlay
+            };
+            vbox.remove(&child);
+            overlay.add_overlay(&child);
+        }
+
+        let _ = placed.try_send(());
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    result
+        .recv()
+        .await
+        .ok_or_else(|| "could not place embedded browser".to_string())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "linux")]
+fn embedded_browser(app: &tauri::AppHandle) -> Result<tauri::Webview, String> {
+    app.get_webview(EMBEDDED_BROWSER_LABEL)
+        .ok_or_else(|| "embedded browser not found".to_string())
+}
+
+#[cfg(target_os = "linux")]
 #[tauri::command]
-fn place_embedded_browser(_x: i32, _y: i32, _width: i32, _height: i32) -> Result<(), String> {
-    Ok(())
+fn navigate_embedded_browser(app: tauri::AppHandle, url: tauri::Url) -> Result<(), String> {
+    embedded_browser(&app)?
+        .navigate(url)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+fn close_embedded_browser(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let Some(wv) = app.get_webview(EMBEDDED_BROWSER_LABEL) else {
+        return Ok(None);
+    };
+    let url = wv.url().ok().map(|url| url.to_string());
+    wv.close().map_err(|e| e.to_string())?;
+    Ok(url)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(serde::Deserialize, serde::Serialize)]
+struct EmbeddedBrowserSnapshot {
+    url: String,
+    title: String,
+    text: String,
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn read_embedded_browser(
+    app: tauri::AppHandle,
+) -> Result<Option<EmbeddedBrowserSnapshot>, String> {
+    let wv = embedded_browser(&app)?;
+    let (snapshot, mut result) = tauri::async_runtime::channel(1);
+    // Evaluate in the current document and return through the native callback.
+    // The remote page does not need Tauri IPC or access to the loopback backend.
+    wv.eval_with_callback(
+        "({ url: location.href, title: document.title, text: document.body?.innerText || '' })",
+        move |json| {
+            let _ = snapshot.try_send(json);
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(result
+        .recv()
+        .await
+        .and_then(|json| serde_json::from_str(&json).ok()))
 }
 
 #[tauri::command]
@@ -462,7 +527,18 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![greet, set_app_theme, open_url, read_ws_token, get_backend_port, wait_backend_port, place_embedded_browser, pick_folder, core_selftest])
+        .invoke_handler(tauri::generate_handler![
+            greet, set_app_theme, open_url, read_ws_token, get_backend_port, wait_backend_port,
+            pick_folder, core_selftest,
+            #[cfg(target_os = "linux")]
+            place_embedded_browser,
+            #[cfg(target_os = "linux")]
+            navigate_embedded_browser,
+            #[cfg(target_os = "linux")]
+            close_embedded_browser,
+            #[cfg(target_os = "linux")]
+            read_embedded_browser,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
