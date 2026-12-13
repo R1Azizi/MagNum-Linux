@@ -80,6 +80,8 @@ struct Response {
     previous: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     created: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    creation_stamp: Option<String>,
     logs: Vec<LogLine>,
 }
 
@@ -235,11 +237,19 @@ fn write_text(full: &Path, body: &str, crlf: bool, atomic: bool) -> Result<(), S
 
 fn write_bytes(full: &Path, bytes: &[u8], atomic: bool) -> io::Result<()> {
     use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     if !atomic {
         return fs::write(full, bytes);
     }
+    publish_file(full, false, |file| file.write_all(bytes)).map(|_| ())
+}
+
+fn publish_file(
+    full: &Path,
+    exclusive: bool,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<fs::File> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     loop {
         let temp = full.with_file_name(format!(".magnum-write-{}-{}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed)));
         if temp == full {
@@ -249,11 +259,17 @@ fn write_bytes(full: &Path, bytes: &[u8], atomic: bool) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             result => result?,
         };
-        let result = file.write_all(bytes).and_then(|_| file.sync_all()).and_then(|_| fs::rename(&temp, full));
-        if result.is_err() {
+        let result = write(&mut file).and_then(|_| file.sync_all()).and_then(|_| {
+            if exclusive {
+                fs::hard_link(&temp, full)
+            } else {
+                fs::rename(&temp, full)
+            }
+        });
+        if exclusive || result.is_err() {
             let _ = fs::remove_file(temp);
         }
-        return result;
+        return result.map(|_| file);
     }
 }
 
@@ -301,7 +317,15 @@ fn patch_one_with_edit(
     }
 
     // ── Strategy 1: exact substring match ────────────────────────────────
-    if normalized.contains(&clean_search) {
+    // Matching only the tail of a line's indentation would leave subsequent
+    // replacement lines at the wrong depth. Use the line-aware strategy below.
+    let needs_indent = clean_replace.contains('\n') && !clean_search.contains('\n')
+        && normalized.find(&clean_search).is_some_and(|offset| {
+            let prefix = normalized[..offset].rsplit('\n').next().unwrap_or("");
+            !prefix.is_empty() && prefix.trim().is_empty()
+                && normalized[offset + clean_search.len()..].split('\n').next().unwrap_or("").trim().is_empty()
+        });
+    if !needs_indent && normalized.contains(&clean_search) {
         let updated = replace_first(&normalized, &clean_search, &clean_replace);
         return write_patch(&updated, &clean_search, &clean_replace, format!("Successfully updated {}", p.file));
     }
@@ -309,7 +333,7 @@ fn patch_one_with_edit(
     // ── Strategy 2: model copied the "123 | code" line numbers ───────────
     let no_num_search = strip_numbers(&clean_search);
     let no_num_replace = strip_numbers(&clean_replace);
-    if normalized.contains(&no_num_search) {
+    if !needs_indent && normalized.contains(&no_num_search) {
         let updated = replace_first(&normalized, &no_num_search, &no_num_replace);
         return write_patch(&updated, &no_num_search, &no_num_replace, format!("Successfully updated {}", p.file));
     }
@@ -517,6 +541,35 @@ fn create_file(workspace: &Path, rel: &str, content: &str, allow_outside: bool, 
     }
 }
 
+// A reviewed create must never overwrite a file that arrived during review.
+fn create_exclusive(workspace: &Path, rel: &str, content: &str) -> Result<fs::File, String> {
+    use std::io::Write;
+    let full = resolve_target(workspace, rel, false)?;
+    let parent = full.parent().ok_or("Missing parent")?;
+    let mut dir = workspace.to_path_buf();
+    for component in parent.strip_prefix(workspace).map_err(|e| e.to_string())?.components() {
+        dir.push(component);
+        match fs::create_dir(&dir) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let meta = fs::symlink_metadata(&dir).map_err(|e| io_error(&e, &dir))?;
+                if !meta.is_dir() { return Err("Invalid create directory".into()); }
+            }
+            Err(e) => return Err(io_error(&e, &dir)),
+        }
+    }
+    publish_file(&full, true, |file| file.write_all(content.as_bytes())).map_err(|e| io_error(&e, &full))
+}
+
+// Use the original handle so a replaced destination cannot acquire a receipt.
+#[cfg(unix)]
+fn creation_stamp(file: &fs::File) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let stat = file.metadata().ok()?;
+    let nanos = i128::from(stat.ctime()) * 1_000_000_000 + i128::from(stat.ctime_nsec());
+    Some(format!("{}/{}/{}/{}", stat.dev(), stat.ino(), nanos, stat.size()))
+}
+
 // ---------------- entry point ----------------
 
 fn handle(req: Request) -> Response {
@@ -543,6 +596,15 @@ fn handle(req: Request) -> Response {
             }
         }
         "patch_batch" => patch_batch(&workspace, &req.patches, req.allow_outside, &mut resp, req.capture_edits, req.atomic),
+        "create_exclusive" => match create_exclusive(&workspace, &req.file, &req.content) {
+            Ok(_file) => {
+                resp.success = true;
+                resp.created = true;
+                #[cfg(unix)]
+                { resp.creation_stamp = creation_stamp(&_file); }
+            }
+            Err(error) => return Response::err(error),
+        },
         "create_file" => create_file(&workspace, &req.file, &req.content, req.allow_outside, &mut resp, req.capture_edits, req.atomic),
         other => return Response::err(format!("Unknown op: {}", other)),
     }
@@ -636,6 +698,29 @@ mod tests {
         let mut r2 = Response::default();
         create_file(&d, "../evil.txt", "x", false, &mut r2, false, false);
         assert!(!r2.success);
+    }
+
+    #[test]
+    fn exclusive_write_failure_keeps_destination_absent_or_preserves_a_replacement() {
+        use std::io::Write;
+        let d = tmp();
+        let file = d.join("new.txt");
+        for replacement in [false, true] {
+            let result = publish_file(&file, true, |staged| {
+                staged.write_all(b"partial body")?;
+                assert!(!file.exists());
+                if replacement {
+                    fs::write(&file, "replacement")?;
+                }
+                Err(io::Error::other("injected write failure"))
+            });
+            assert!(result.is_err());
+            assert_eq!(fs::read_dir(&d).unwrap().count(), usize::from(replacement));
+        }
+        assert!(create_exclusive(&d, "new.txt", "collision").is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "replacement");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

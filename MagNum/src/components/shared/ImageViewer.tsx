@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { X, ZoomIn, ZoomOut, Copy, Download, Check, ChevronLeft, ChevronRight, Maximize, Loader2, AlertCircle } from 'lucide-react';
 import { Language, translations } from '../../i18n/translations';
 import { useAnimatedMount } from '../../hooks/useAnimatedMount';
+import { Tooltip } from './Tooltip';
 
 export interface ViewerImage { src: string; name: string; }
 interface ViewerState { images: ViewerImage[]; index: number; }
@@ -157,32 +158,35 @@ export const ImageViewerHost: React.FC<{ lang?: Language }> = ({ lang = 'en' }) 
         <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-main)', whiteSpace: 'nowrap' }}>
           {t.attachedImageTitle(activeViewer.index + 1)}
         </span>
-        <span className="code-font" title={img.name} style={{ fontSize: 11, color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 260 }}>
+        <Tooltip content={img.name} position="bottom">
+        <span className="code-font" style={{ fontSize: 11, color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 260 }}>
           {img.name}
         </span>
+        </Tooltip>
         <div style={{ flex: 1 }} />
         {activeViewer.images.length > 1 && (
           <span className="code-font" style={{ fontSize: 11, color: 'var(--text-dim)', marginRight: 4 }}>
             {activeViewer.index + 1}/{activeViewer.images.length}
           </span>
         )}
-        <button className="mg-icon-btn" style={btn} title={t.zoomOutTip} onClick={() => setZoom(z => clampZoom(z / 1.25))}><ZoomOut size={15} /></button>
+        <Tooltip content={t.zoomOutTip} position="bottom"><button className="mg-icon-btn" style={btn} onClick={() => setZoom(z => clampZoom(z / 1.25))}><ZoomOut size={15} /></button></Tooltip>
         <span className="code-font" style={{ fontSize: 11, color: 'var(--text-muted)', width: 44, textAlign: 'center', userSelect: 'none' }}>
           {Math.round(zoom * 100)}%
         </span>
-        <button className="mg-icon-btn" style={btn} title={t.zoomInTip} onClick={() => setZoom(z => clampZoom(z * 1.25))}><ZoomIn size={15} /></button>
-        <button className="mg-icon-btn" style={btn} title={t.resetViewTip} onClick={resetView}><Maximize size={14} /></button>
+        <Tooltip content={t.zoomInTip} position="bottom"><button className="mg-icon-btn" style={btn} onClick={() => setZoom(z => clampZoom(z * 1.25))}><ZoomIn size={15} /></button></Tooltip>
+        <Tooltip content={t.resetViewTip} position="bottom"><button className="mg-icon-btn" style={btn} onClick={resetView}><Maximize size={14} /></button></Tooltip>
         <div style={{ width: 1, height: 18, background: 'var(--border-subtle)', margin: '0 2px' }} />
+        <Tooltip content={copyState === 'ok' ? t.copiedTip : copyState === 'err' ? t.copyFailedTip : t.copyImageTip} position="bottom">
         <button
           className="mg-icon-btn"
           style={{ ...btn, color: copyState === 'ok' ? 'var(--accent-green)' : copyState === 'err' ? 'var(--diff-del-text)' : 'var(--text-muted)' }}
-          title={copyState === 'ok' ? t.copiedTip : copyState === 'err' ? t.copyFailedTip : t.copyImageTip}
           onClick={doCopy}
         >
           {copyState === 'ok' ? <span className="mg-pop" style={{ display: 'inline-flex' }}><Check size={15} /></span> : <Copy size={14} />}
         </button>
-        <button className="mg-icon-btn" style={btn} title={t.downloadTip} onClick={() => downloadImage(src, img.name).catch(() => {})}><Download size={15} /></button>
-        <button className="mg-icon-btn" style={{ ...btn, color: 'var(--text-main)' }} title={t.closeEscTip} onClick={closeImageViewer}><X size={16} /></button>
+        </Tooltip>
+        <Tooltip content={t.downloadTip} position="bottom"><button className="mg-icon-btn" style={btn} onClick={() => downloadImage(src, img.name).catch(() => {})}><Download size={15} /></button></Tooltip>
+        <Tooltip content={t.closeEscTip} position="bottom"><button className="mg-icon-btn" style={{ ...btn, color: 'var(--text-main)' }} onClick={closeImageViewer}><X size={16} /></button></Tooltip>
       </div>
 
       {/* Stage */}

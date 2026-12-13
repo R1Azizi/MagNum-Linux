@@ -1,3 +1,6 @@
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { embeddedBrowser } from './utils/embeddedBrowser';
+import { LinkPreviewHost } from './components/shared/LinkPreview';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ModelProvider, RightPanelTab } from './types';
@@ -6,7 +9,7 @@ import { Language, translations } from './i18n/translations';
 import { useMagNumSocket } from './hooks/useMagNumSocket';
 import { AndroidWorkspace } from './components/layout/AndroidWorkspace';
 import { TopMenuBar } from './components/layout/TopMenuBar';
-import { confirmDialog, AppDialogHost } from './components/modals/AppDialog';
+import { confirmDialog, alertDialog, AppDialogHost } from './components/modals/AppDialog';
 import { ConnectionDock } from './components/layout/ConnectionDock';
 import { LeftSidebar } from './components/layout/LeftSidebar';
 import { EmptyState } from './components/chat/EmptyState';
@@ -22,7 +25,7 @@ import { ImageViewerHost } from './components/shared/ImageViewer';
 import { FolderPickerModal } from './components/shared/FolderPickerModal';
 import { isAndroid } from './utils/platform';
 import { ContextMenuHost } from './components/modals/ContextMenuHost';
-import { buildFileResolver, FileResolverContext } from './utils/markdown';
+import { buildFileResolver, FileResolverContext, LinkOpenerContext } from './utils/markdown';
 import { getProviderDisplayName } from './utils/providerLimits';
 
 import './App.css';
@@ -132,7 +135,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     appSettings, updateAppSettings, ignoredPatterns, updateIgnoredPatterns,
     completedRun, queueNotice, canQueue, queuedPrompts, enqueuePrompt, stopRun, removeQueued,
     activeWorkspace,
-    inspectorCapabilities, engineConnected, inspectionRevision, requestInspector, localActivity,
+    editor, inspectorCapabilities, engineConnected, inspectionRevision, requestInspector, localActivity,
     fileTree, fileTreeTruncated, androidPreview, openAndroidPreview, controlAndroidPreview,
     selectedFileName,
     selectedFileContent,
@@ -291,16 +294,39 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
 
 
   const resolveFile = useMemo(() => buildFileResolver(fileTree), [fileTree]);
+  const editorWorkspaceId = editor?.workspaceId;
+  const revertEdits = (ids: number[]) => {
+    if (!editor || editor.workspaceId !== editorWorkspaceId) return;
+    const selected = new Set(ids);
+    if (messages.some(message => message.edits?.some(edit =>
+      edit.id != null && selected.has(edit.id) && editor.hasUnsaved(edit.file)))) {
+      void alertDialog({ title: translations[language].revertFileTip, message: translations[language].editorRevertDirty });
+      return;
+    }
+    sendAction('revert_edits', { editIds: ids, workspaceId: editorWorkspaceId, sessionId: currentSessionId });
+  };
   const openChatFile = (name: string) => {
     if (isAndroid) openAndroidPreview(name);
+    else if (editor) editor.open(name);
     else sendAction('open_chat_file', { filename: name });
     openRightTab('files');
+  };
+
+  const openLink = (href: string, external: boolean) => {
+    let url: URL;
+    try { url = new URL(href); } catch { return; }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
+    if (!isAndroid && !external) openRightTab('browser');
+    const opening = isAndroid ? openUrl(url.href, 'inAppBrowser')
+      : external ? openUrl(url.href) : embeddedBrowser.openLink(url.href);
+    void opening.catch(error => alertDialog({ title: url.host, message: String(error) }));
   };
 
   const drawerOpen = compactLayout && (isSidebarOpen || rightPanelTab !== null);
 
   return (
-    <UpdateGate>
+    <UpdateGate lang={language}>
+    <LinkOpenerContext.Provider value={{ link: openLink, file: openChatFile }}>
     <FileResolverContext.Provider value={resolveFile}>
     <div className={`app-shell${compactLayout ? ' app-shell--compact' : ''}`}>
       
@@ -526,6 +552,7 @@ isRunning={isRunning}
 
           <InspectorDrawer
             tab={rightPanelTab}
+            editor={editor} editorSettings={appSettings} editorTheme={theme}
             inspection={{
               sessionId: currentSessionId, provider: selectedProvider, activeRunId: runId, workspace: activeWorkspace,
               revision: inspectionRevision, connected: engineConnected, capabilities: inspectorCapabilities,
@@ -541,7 +568,7 @@ isRunning={isRunning}
             onRequestEditsIds={requestEditsIds}
             messages={messages}
             revertedIds={revertedEditIds}
-            onRevertEdits={isAndroid ? undefined : ids => sendAction('revert_edits', { editIds: ids })}
+            onRevertEdits={editor && currentSessionId && !isRunning ? revertEdits : undefined}
             androidReview={androidReview}
             onAndroidReviewDecision={(review, approved) => sendAction(
               `${approved ? 'approve' : 'reject'}_${review.kind}`,
@@ -567,6 +594,9 @@ isRunning={isRunning}
             onOpenFile={name => {
               if (isAndroid) {
                 openAndroidPreview(name);
+                openRightTab('files');
+              } else if (editor) {
+                editor.open(name);
                 openRightTab('files');
               } else {
                 sendAction('read_file', { filename: name });
@@ -626,7 +656,9 @@ isRunning={isRunning}
       <AppDialogHost lang={language} />
       {!isAndroid && <ChatGptMemoryModalHost lang={language} />}
       <ImageViewerHost lang={language} />
+      {!isAndroid && <LinkPreviewHost lang={language} />}
       <ContextMenuHost
+        onOpenLink={openLink}
         lang={language}
         activeWorkspace={isAndroid ? '' : activeWorkspace}
         isNewChat={isSettingsOpen || !currentSessionId}
@@ -644,6 +676,7 @@ isRunning={isRunning}
       />}
     </div>
     </FileResolverContext.Provider>
+    </LinkOpenerContext.Provider>
     </UpdateGate>
   );
 }

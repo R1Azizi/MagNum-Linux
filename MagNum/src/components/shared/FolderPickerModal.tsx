@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { Language, translations } from '../../i18n/translations';
 import { useAnimatedMount } from '../../hooks/useAnimatedMount';
+import { Tooltip } from './Tooltip';
 
 interface DirEntry { name: string; path: string; isDrive?: boolean; }
 interface DirListing {
@@ -120,7 +121,7 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
             <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-main)' }}>{t.folderPickerTitle}</div>
             <div style={{ fontSize: 10.5, color: 'var(--text-dim)' }}>{t.folderPickerSubtitle}</div>
           </div>
-          <button onClick={onClose} className="mg-icon-btn" style={{ color: 'var(--text-dim)', padding: 5 }} title={t.closeEscTip}><X size={15} /></button>
+          <Tooltip content={t.closeEscTip} position="bottom"><button onClick={onClose} className="mg-icon-btn" style={{ color: 'var(--text-dim)', padding: 5 }}><X size={15} /></button></Tooltip>
         </div>
 
         {notice && (
@@ -137,18 +138,21 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
 
         {/* Path bar */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '12px 16px 8px', flexShrink: 0 }}>
+          <Tooltip content={atRoots ? t.thisPcDrivesTip : t.upOneLevelTip} position="bottom" disabled={loading}>
           <button
             onClick={() => navigate(listing?.parent ?? '')}
             disabled={loading}
-            title={atRoots ? t.thisPcDrivesTip : t.upOneLevelTip}
             className="mg-icon-btn"
             style={{ ...btn, opacity: loading ? 0.5 : 1 }}
           >
             <ArrowUp size={14} />
           </button>
-          <button onClick={() => navigate('')} disabled={loading} title={t.thisPcDrivesTip} className="mg-icon-btn" style={{ ...btn, opacity: loading ? 0.5 : 1 }}>
+          </Tooltip>
+          <Tooltip content={t.thisPcDrivesTip} position="bottom" disabled={loading}>
+          <button onClick={() => navigate('')} disabled={loading} className="mg-icon-btn" style={{ ...btn, opacity: loading ? 0.5 : 1 }}>
             <HardDrive size={14} />
           </button>
+          </Tooltip>
           <input
             value={pathInput}
             onChange={(e) => setPathInput(e.target.value)}
@@ -185,7 +189,19 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
         )}
 
         {/* Listing */}
-        <div style={{ flex: 1, minHeight: 180, overflowY: 'auto', margin: '0 16px', border: '1px solid var(--border-subtle)', borderRadius: 10, background: 'var(--bg-card)', position: 'relative' }}>
+        <div
+          style={{
+            flex: '1 1 300px',
+            minHeight: 180,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            margin: '0 16px',
+            border: '1px solid var(--border-subtle)',
+            borderRadius: 10,
+            background: 'var(--bg-card)',
+            position: 'relative'
+          }}
+        >
           {loading && (
             <div className="mg-tab-pane-fade" style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-card)', zIndex: 2 }}>
               <Loader2 size={20} color="var(--accent-green)" style={{ animation: 'magnumSpin 1s linear infinite' }} />
@@ -203,17 +219,10 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
             </div>
           )}
           {!loading && entries.map(e => (
+            <Tooltip key={e.path} content={e.path} position="bottom">
             <div
-              key={e.path}
               onClick={() => navigate(e.path)}
-              className="dropdown-item"
-              title={e.path}
-              style={{
-                display: 'flex', alignItems: 'center', gap: 9, padding: '7px 12px',
-                cursor: 'pointer', fontSize: 12.5, color: 'var(--text-main)',
-                borderRadius: 0,
-                borderBottom: '1px solid var(--border-subtle)'
-              }}
+              className="mg-folder-row"
             >
               {e.isDrive
                 ? <HardDrive size={14} color="var(--accent-green)" style={{ flexShrink: 0 }} />
@@ -223,6 +232,7 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
               </span>
               <ChevronRight size={13} color="var(--text-dim)" style={{ flexShrink: 0, transform: isFa ? 'rotate(180deg)' : 'none' }} />
             </div>
+            </Tooltip>
           ))}
         </div>
 

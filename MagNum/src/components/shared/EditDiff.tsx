@@ -16,10 +16,11 @@ export const DiffView: React.FC<{ detail?: EditDetail; legacy?: boolean; lang?: 
   }
   const lines = detail.diff.slice(0, MAX_RENDER_LINES);
   if (!lines.length && !detail.truncated) {
-    return <div style={{ padding: '6px 8px', fontSize: 11, color: 'var(--text-dim)' }}>No textual difference recorded.</div>;
+    return <div style={{ padding: '6px 8px', fontSize: 11, color: 'var(--text-dim)' }}>{detail.isNew ? t.newFileBadge : t.noTextDiff}</div>;
   }
   return (
     <div dir="ltr" className="code-font" style={{ fontSize: 11, lineHeight: 1.65, overflowX: 'auto', border: '1px solid var(--border-subtle)', borderRadius: 6, background: 'var(--bg-code)' }}>
+      {detail.isNew && <strong style={{ color: 'var(--diff-add-text)' }}>{t.newFileBadge}</strong>}
       {lines.map((l, i) => (
         <div key={i} style={{ display: 'flex', background: l.type === 'add' ? 'var(--diff-add)' : l.type === 'del' ? 'var(--diff-del)' : 'transparent', color: l.type === 'add' ? 'var(--diff-add-text)' : l.type === 'del' ? 'var(--diff-del-text)' : 'var(--text-muted)', padding: '0 8px' }}>
           <span style={{ width: 14, userSelect: 'none', flexShrink: 0 }}>{l.type === 'add' ? '+' : l.type === 'del' ? '-' : ''}</span>

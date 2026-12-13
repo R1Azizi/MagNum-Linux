@@ -402,6 +402,8 @@ test('built compact Android UI preserves review and supports bounded file previe
   await ui.keyboard.press('Control+g');
   await ui.getByRole('button', { name: 'slow.txt' }).click();
   await ui.getByText('در حال بارگیری پیش‌نمایش…').waitFor();
+  assert.equal(await ui.locator('.workspace-editor').count(), 0);
+  assert.equal(await ui.getByRole('button', { name: 'ذخیره', exact: true }).count(), 0);
   await ui.keyboard.press('Escape');
   await reviewEntry.click();
   await target.waitFor();
@@ -915,6 +917,7 @@ test('desktop updater calls the native Windows flow and bypasses Linux and Andro
     await t.test(platform, async child => {
       const ui = await openUI(child, { userAgent, reducedMotion: 'reduce' }, () => {
         window.isTauri = true;
+        localStorage.setItem('magnum_lang', 'fa');
         window.updaterCalls = [];
         window.__TAURI_INTERNALS__ = {
           transformCallback: () => 1,

@@ -52,7 +52,7 @@ async function withEngine(dir, check) {
     return {
       settings: first.settings, events,
       send: data => socket.send(JSON.stringify(data)),
-      wait: name => until(() => events.find(e => e.event === name))
+      wait: (name, matches = () => true) => until(() => events.find(e => e.event === name && matches(e)))
     };
   }
   try { await check(await connect(), connect); }
@@ -121,4 +121,48 @@ test('workspace reads and searches reject outside paths and symlink targets', as
     assert.match((await tools.readMultipleFiles([file]))[file], /outside workspace/);
     assert.equal((await tools.readFileDetails(file)).exists, false);
   }
+});
+
+test('editor scopes replies to requests and rejects stale revisions and workspace IDs', async t => {
+  const { dir, workspace } = fixture(t);
+  const file = path.join(workspace, 'visible');
+  await withEngine(dir, async (client, connect) => {
+    assert.equal(client.events[0].capabilities.workspaceEditor, true);
+    const observer = await connect();
+    client.send({ action: 'open_workspace', path: workspace });
+    const { workspaceId } = await client.wait('workspace_loaded');
+    let sequence = 0;
+    const request = async (action, fields = {}) => {
+      const requestId = 'editor-' + ++sequence;
+      client.send({ action, requestId, workspaceId, filename: 'visible', ...fields });
+      return client.wait(action === 'read_file' ? 'file_content' :
+        action === 'save_file' ? 'file_save_result' : 'workspace_item_result', e => e.requestId === requestId);
+    };
+    const original = await request('read_file');
+    assert.equal(original.content, 'inside');
+    fs.writeFileSync(file, 'external change');
+    const stale = await request('save_file', { revision: original.revision, content: 'draft' });
+    assert.equal(stale.ok, false);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'external change');
+    const fresh = await request('read_file');
+    const saved = await request('save_file', { revision: fresh.revision, content: 'draft' });
+    assert.equal(saved.ok, true);
+    assert.notEqual(saved.revision, fresh.revision);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'draft');
+    await observer.wait('file_changed', e => e.filename === 'visible');
+    assert.equal(observer.events.some(e => e.event === 'file_content' || e.event === 'file_save_result'), false);
+    assert.equal(client.events.some(e => e.event === 'file_changed'), false);
+    assert.equal((await request('rename_workspace_item', { revision: saved.revision, newPath: 'filtered' })).ok, false);
+    assert.equal((await request('create_workspace_item', { content: 'collision' })).ok, false);
+    assert.equal((await request('delete_workspace_item', { revision: original.revision })).ok, false);
+
+    client.send({ action: 'open_workspace', path: workspace });
+    const reopened = await client.wait('workspace_loaded', e => e.workspaceId !== workspaceId);
+    assert.equal(reopened.path, workspace);
+    assert.equal((await request('read_file')).ok, false);
+    assert.equal((await request('delete_workspace_item', { revision: saved.revision })).ok, false);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'draft');
+    assert.equal((await request('delete_workspace_item', { workspaceId: reopened.workspaceId, revision: saved.revision })).ok, true);
+    assert.equal(fs.existsSync(file), false);
+  });
 });

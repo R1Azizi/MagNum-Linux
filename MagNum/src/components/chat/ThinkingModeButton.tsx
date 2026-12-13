@@ -3,6 +3,7 @@ import { Sparkles, Brain } from 'lucide-react';
 import { ModelProvider, ZaiThinkingLevel } from '../../types';
 import { Language, translations } from '../../i18n/translations';
 import { MotionSegmented } from '../shared/MotionControls';
+import { Tooltip } from '../shared/Tooltip';
 
 interface ThinkingModeButtonProps {
   provider?: ModelProvider;
@@ -61,10 +62,10 @@ export const ThinkingModeButton: React.FC<ThinkingModeButtonProps> = ({
   if (provider === 'deepseek') {
     if (!onToggleDeepThink) return null;
     return (
+      <Tooltip content={isDeepThink ? t.deepThinkOn : t.deepThinkOff} position="top">
       <button
         type="button"
         onClick={onToggleDeepThink}
-        title={isDeepThink ? t.deepThinkOn : t.deepThinkOff}
         className={`mg-think-pill ${isDeepThink ? 'is-on' : ''}`}
         style={{ '--pc': '#4d6bfe', '--pc-rgb': '77, 107, 254' } as React.CSSProperties}
       >
@@ -78,16 +79,17 @@ export const ThinkingModeButton: React.FC<ThinkingModeButtonProps> = ({
         <span>DeepThink</span>
         <span className="mg-think-pill-dot" />
       </button>
+      </Tooltip>
     );
   }
 
   if (provider === 'chatgpt') {
     if (!onToggleChatgptThink) return null;
     return (
+      <Tooltip content={chatgptThink ? t.chatgptThinkOn : t.chatgptThinkOff} position="top">
       <button
         type="button"
         onClick={onToggleChatgptThink}
-        title={chatgptThink ? t.chatgptThinkOn : t.chatgptThinkOff}
         className={`mg-think-pill ${chatgptThink ? 'is-on' : ''}`}
         style={{ '--pc': '#10a37f', '--pc-rgb': '16, 163, 127' } as React.CSSProperties}
       >
@@ -101,6 +103,7 @@ export const ThinkingModeButton: React.FC<ThinkingModeButtonProps> = ({
         <span>Think</span>
         <span className="mg-think-pill-dot" />
       </button>
+      </Tooltip>
     );
   }
 
@@ -111,9 +114,9 @@ export const ThinkingModeButton: React.FC<ThinkingModeButtonProps> = ({
       : { low: 'Low', medium: 'Med', high: 'High' };
 
     return (
+      <Tooltip content={t.geminiThinkTip(geminiThinking)} position="top">
       <div
         className="mg-think-seg-wrap"
-        title={t.geminiThinkTip(geminiThinking)}
         style={{ '--pc': '#4285f4', '--pc-rgb': '66, 133, 244' } as React.CSSProperties}
       >
         {burstKey > 0 && <span key={`b-${burstKey}`} className="mg-burst" />}
@@ -137,6 +140,7 @@ export const ThinkingModeButton: React.FC<ThinkingModeButtonProps> = ({
           }}
         />
       </div>
+      </Tooltip>
     );
   }
 
@@ -147,9 +151,9 @@ export const ThinkingModeButton: React.FC<ThinkingModeButtonProps> = ({
     : { low: 'Low', high: 'High', max: 'Max' };
 
   return (
-    <div
+    <Tooltip content={t.zaiThinkTip(zaiThinking)} position="top">
+    <div title={t.zaiThinkTip(zaiThinking)}
       className="mg-think-seg-wrap"
-      title={t.zaiThinkTip(zaiThinking)}
       style={{ '--pc': '#8b5cf6', '--pc-rgb': '139, 92, 246' } as React.CSSProperties}
     >
       {burstKey > 0 && <span key={`b-${burstKey}`} className="mg-burst" />}
@@ -173,5 +177,6 @@ export const ThinkingModeButton: React.FC<ThinkingModeButtonProps> = ({
         }}
       />
     </div>
+    </Tooltip>
   );
 };

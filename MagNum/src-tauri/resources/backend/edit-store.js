@@ -31,10 +31,15 @@ function openDb() {
 function ensure() {
   if (db || memTable) return;
   fs.mkdirSync(BASE_DIR, { recursive: true });
-  db = openDb();
-  if (db) {
-    try { db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;'); } catch {}
-    db.exec(`
+  const connection = openDb();
+  if (!connection) {
+    memTable = new Map();
+    return;
+  }
+  try { connection.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;'); } catch {}
+  try {
+    connection.exec('BEGIN IMMEDIATE');
+    connection.exec(`
       CREATE TABLE IF NOT EXISTS edits (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         session_id TEXT NOT NULL,
@@ -50,12 +55,20 @@ function ensure() {
       CREATE INDEX IF NOT EXISTS idx_edits_message ON edits(message_id);
       CREATE INDEX IF NOT EXISTS idx_edits_session ON edits(session_id, id);
     `);
-    if (!db.prepare('PRAGMA table_info(edits)').all().some(column => column.name === 'run_id')) {
-      db.exec('ALTER TABLE edits ADD COLUMN run_id TEXT');
+    const columns = connection.prepare('PRAGMA table_info(edits)').all().map(row => row.name);
+    for (const [name, type] of [
+      ['run_id', 'TEXT'],
+      ['is_new', 'INTEGER NOT NULL DEFAULT 0'],
+      ['creation_revision', 'TEXT'],
+      ['workspace_path', 'TEXT']
+    ]) {
+      if (!columns.includes(name)) connection.exec('ALTER TABLE edits ADD COLUMN ' + name + ' ' + type);
     }
-    db.exec('CREATE INDEX IF NOT EXISTS idx_edits_run ON edits(run_id, id)');
-  } else {
-    memTable = new Map();
+    connection.exec('CREATE INDEX IF NOT EXISTS idx_edits_run ON edits(run_id, id); COMMIT;');
+    db = connection;
+  } catch (error) {
+    connection.close();
+    throw error;
   }
 }
 
@@ -102,19 +115,19 @@ class EditStore {
     ensure();
     const summaries = [];
     for (const e of edits || []) {
-      const d = computeDiff(e.search, e.replace);
+      const d = computeDiff(e.isNew ? null : e.search, e.isNew && e.replace === '' ? null : e.replace);
       const diffJson = JSON.stringify(d.lines);
       let id;
       if (db) {
         const info = db.prepare(
-          'INSERT INTO edits (session_id, message_id, file, status, added, deleted, diff, truncated, ts, run_id) VALUES (?,?,?,?,?,?,?,?,?,?)'
-        ).run(sessionId || '', messageId || 0, e.file || '', status, d.added, d.deleted, diffJson, d.truncated, Date.now(), runId);
+          'INSERT INTO edits (session_id, message_id, file, status, added, deleted, diff, truncated, ts, run_id, is_new, creation_revision, workspace_path) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)'
+        ).run(sessionId || '', messageId || 0, e.file || '', status, d.added, d.deleted, diffJson, d.truncated, Date.now(), runId, e.isNew ? 1 : 0, e.revision ?? null, e.workspace ?? null);
         id = Number(info.lastInsertRowid);
       } else {
         id = memSeq++;
-        memTable.set(id, { id, session_id: sessionId || '', message_id: messageId || 0, file: e.file || '', status, added: d.added, deleted: d.deleted, diff: diffJson, truncated: d.truncated, ts: Date.now(), run_id: runId });
+        memTable.set(id, { id, session_id: sessionId || '', message_id: messageId || 0, file: e.file || '', status, added: d.added, deleted: d.deleted, diff: diffJson, truncated: d.truncated, ts: Date.now(), run_id: runId, is_new: !!e.isNew, creation_revision: e.revision, workspace_path: e.workspace });
       }
-      summaries.push({ id, file: e.file || '', added: d.added, deleted: d.deleted, status });
+      summaries.push({ id, isNew: !!e.isNew, file: e.file || '', added: d.added, deleted: d.deleted, status });
     }
     return summaries;
   }
@@ -130,7 +143,7 @@ class EditStore {
   _rowToDetail(r) {
     let diff = [];
     try { diff = JSON.parse(r.diff || '[]'); } catch {}
-    return { id: Number(r.id), file: r.file, status: r.status, added: r.added, deleted: r.deleted, truncated: !!r.truncated, diff };
+    return { id: Number(r.id), isNew: !!r.is_new, file: r.file, status: r.status, added: r.added, deleted: r.deleted, truncated: !!r.truncated, diff };
   }
 
   getDetails(ids = []) {
@@ -147,12 +160,30 @@ class EditStore {
     return out;
   }
 
+  canRevert(id, sessionId, workspace) {
+    ensure();
+    const row = db ? db.prepare('SELECT * FROM edits WHERE id = ?').get(id) : memTable.get(id);
+    return row?.session_id === sessionId && row.status === 'applied' &&
+      (row.workspace_path || require('./session-store').loadSession(sessionId)?.workspacePath) === workspace;
+  }
+
+  revertCreation(id, sessionId, workspace) {
+    ensure();
+    const row = db ? db.prepare('SELECT * FROM edits WHERE id = ?').get(id) : memTable.get(id);
+    if (!row?.is_new || !row.creation_revision || !sessionId || row.session_id !== sessionId ||
+        row.workspace_path !== workspace || row.status !== 'applied') throw Error('Creation does not belong to this session and workspace');
+    require('./workspace-editor').operate(workspace, {
+      action: 'delete_workspace_item', filename: row.file, revision: row.creation_revision, creation: true
+    });
+    this.setStatus([id], 'reverted');
+  }
+
   getRunEdits(runId) {
     ensure();
     const rows = db
-      ? db.prepare("SELECT id, file, status, added, deleted FROM edits WHERE run_id = ? AND status != 'pending' AND status != 'rejected' ORDER BY id").all(runId)
+      ? db.prepare("SELECT id, file, status, added, deleted, is_new FROM edits WHERE run_id = ? AND status != 'pending' AND status != 'rejected' ORDER BY id").all(runId)
       : Array.from(memTable.values()).filter(row => row.run_id === runId && !['pending', 'rejected'].includes(row.status));
-    return rows.map(({ id, file, status, added, deleted }) => ({ id, file, status, added, deleted }));
+    return rows.map(({ id, file, status, added, deleted, is_new }) => ({ id, file, status, added, deleted, isNew: !!is_new }));
   }
 
   getDetailsByMessage(messageId) {

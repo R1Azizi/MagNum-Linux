@@ -1,3 +1,5 @@
+import { showLinkPreview, hideLinkPreview } from '../components/shared/LinkPreview';
+import { isAndroid } from './platform';
 import React from 'react';
 import type { FileNode } from '../types';
 import { AgentIcon, EMOJI_TO_ICON, AgentIconKind } from './agentIcons';
@@ -49,32 +51,204 @@ export function buildFileResolver(tree: FileNode[]) {
   };
 }
 
-function InlineCode({ value }: { value: string }) {
+function formatDisplayUrl(rawUrl: string, maxLen = 56): string {
+  if (rawUrl.length <= maxLen) return rawUrl;
+  try {
+    const u = new URL(rawUrl);
+    const full = u.origin + u.pathname + u.search + u.hash;
+    if (full.length <= maxLen) return full;
+    const minKeep = Math.min(full.length, Math.max(maxLen - 1, u.origin.length + 12));
+    return full.slice(0, minKeep) + '…';
+  } catch {
+    return rawUrl.slice(0, maxLen - 1) + '…';
+  }
+}
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && Boolean(u.host) && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
+
+function splitTrailingPunct(raw: string): string {
+  let url = raw;
+  while (url.length > 0) {
+    const last = url[url.length - 1];
+    if ('.,;:!?\'"'.includes(last)) {
+      url = url.slice(0, -1);
+      continue;
+    }
+    if (last === ')') {
+      const opens = (url.match(/\(/g) || []).length;
+      const closes = (url.match(/\)/g) || []).length;
+      if (closes > opens) {
+        url = url.slice(0, -1);
+        continue;
+      }
+    }
+    if (last === ']') {
+      const opens = (url.match(/\[/g) || []).length;
+      const closes = (url.match(/\]/g) || []).length;
+      if (closes > opens) {
+        url = url.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return url;
+}
+
+function matchMarkdownLink(text: string, startIdx: number): { label: string; url: string; endIdx: number } | null {
+  if (text[startIdx] !== '[') return null;
+  let bracketDepth = 1;
+  let i = startIdx + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\n' || ch === '\r') return null;
+    if (ch === '\\' && i + 1 < text.length) { i += 2; continue; }
+    if (ch === '[') bracketDepth++;
+    else if (ch === ']') {
+      bracketDepth--;
+      if (bracketDepth === 0) break;
+    }
+    i++;
+  }
+  if (bracketDepth !== 0 || text[i + 1] !== '(') return null;
+  const label = text.slice(startIdx + 1, i);
+  if (!label) return null;
+
+  let j = i + 2;
+  while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j++;
+  if (j >= text.length) return null;
+
+  let url = '';
+  let endIdx = -1;
+
+  if (text[j] === '<') {
+    const closeAngle = text.indexOf('>', j + 1);
+    if (closeAngle === -1 || text.slice(j + 1, closeAngle).includes('\n')) return null;
+    url = text.slice(j + 1, closeAngle).trim();
+    let k = closeAngle + 1;
+    while (k < text.length && (text[k] === ' ' || text[k] === '\t')) k++;
+    if (text[k] !== ')') return null;
+    endIdx = k + 1;
+  } else {
+    let parenDepth = 1;
+    const urlStart = j;
+    while (j < text.length) {
+      const ch = text[j];
+      if (ch === '\n' || ch === '\r' || ch === ' ' || ch === '\t') break;
+      if (ch === '(') parenDepth++;
+      else if (ch === ')') {
+        parenDepth--;
+        if (parenDepth === 0) {
+          url = text.slice(urlStart, j);
+          endIdx = j + 1;
+          break;
+        }
+      }
+      j++;
+    }
+    if (endIdx === -1) {
+      url = text.slice(urlStart, j);
+      let k = j;
+      while (k < text.length && text[k] !== ')' && text[k] !== '\n' && text[k] !== '\r') k++;
+      if (text[k] !== ')') return null;
+      endIdx = k + 1;
+    }
+  }
+
+  if (!isSafeHttpUrl(url)) return null;
+  return { label, url, endIdx };
+}
+
+function matchBareUrl(text: string, startIdx: number): { url: string; endIdx: number } | null {
+  const m = text.slice(startIdx).match(/^https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/i);
+  if (!m) return null;
+  const url = splitTrailingPunct(m[0]);
+  if (!isSafeHttpUrl(url)) return null;
+  return { url, endIdx: startIdx + url.length };
+}
+
+export const LinkOpenerContext = React.createContext<{
+  link: (url: string, external: boolean) => void; file: (name: string) => void;
+} | null>(null);
+
+function LinkToken({ href, label }: { href: string; label?: string }) {
+  const ops = React.useContext(LinkOpenerContext);
+  return <a className="mg-md-link" href={href} data-link-url={href} dir={label ? 'auto' : 'ltr'}
+    onMouseEnter={e => { if (!isAndroid) showLinkPreview(href, e.currentTarget); }}
+    onMouseLeave={() => hideLinkPreview()}
+    onClick={e => {
+      e.preventDefault();
+      hideLinkPreview(true);
+      ops?.link(href, e.ctrlKey || e.metaKey);
+    }}
+    onAuxClick={e => {
+      if (e.button === 1) { e.preventDefault(); ops?.link(href, true); }
+    }}>{label || formatDisplayUrl(href)}</a>;
+}
+
+function InlineCode({ value, label }: { value: string; label?: string }) {
   const path = React.useContext(FileResolverContext)(value);
-  return <code dir="ltr" data-file-path={path} style={{
-    unicodeBidi: 'isolate', background: 'var(--bg-card)', padding: '2px 6px', borderRadius: 4,
-    fontSize: 12, color: 'var(--code-text)', fontFamily: 'var(--font-mono, "JetBrains Mono", monospace)'
-  }}>{value}</code>;
+  const ops = React.useContext(LinkOpenerContext);
+  if (path) return <button type="button" className="mg-md-link code-font" dir="ltr"
+    data-file-path={path} onClick={() => ops?.file(path)}>{label || value}</button>;
+  if (label) return <>{label}</>;
+  return <code dir="ltr" className="code-font" style={{ unicodeBidi: 'isolate', background: 'var(--bg-card)',
+    padding: '2px 6px', borderRadius: 4, fontSize: 'var(--code-font-size)', color: 'var(--code-text)' }}>{value}</code>;
+}
+
+function plain(text: string) {
+  return text.split(EMOJI_SPLIT_RE).map((part, i) => {
+    const kind = EMOJI_TO_ICON[part] as AgentIconKind | undefined;
+    return kind ? <AgentIcon key={i} kind={kind} size={13} color="var(--accent-green)" /> : part;
+  });
 }
 
 export function formatInline(text: string): React.ReactNode {
-  if (!text) return null;
-  const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*|\uE000)/g);
-  return tokens.map((token, i) => {
-    if (token === CARET_SENTINEL) return <span key={i} className="streaming-caret" />;
-    if (token.startsWith('`') && token.endsWith('`')) return <InlineCode key={i} value={token.slice(1, -1)} />;
-    if (token.startsWith('**') && token.endsWith('**')) {
-      return <strong key={i} style={{ color: 'var(--text-main)', fontWeight: 700, unicodeBidi: 'isolate' }}>{token.slice(2, -2)}</strong>;
+  const tokens: React.ReactNode[] = [];
+  const start = /(`+)|\*\*([^*]+)\*\*|\[|https?:\/\/|<https?:\/\/|\uE000/gi;
+  let offset = 0;
+  let m: RegExpExecArray | null;
+  while ((m = start.exec(text))) {
+    const i = m.index;
+    let end = start.lastIndex;
+    let node: React.ReactNode;
+    if (m[1]) {
+      const close = text.indexOf(m[1], end);
+      if (close < 0) continue;
+      const code = text.slice(end, close);
+      node = <InlineCode value={code} />;
+      end = close + m[1].length;
+    } else if (m[2]) node = <strong>{m[2]}</strong>;
+    else if (m[0] === CARET_SENTINEL) node = <span className="streaming-caret" />;
+    else if (m[0] === '[') {
+      const link = matchMarkdownLink(text, i);
+      if (link) {
+        node = <LinkToken href={link.url} label={link.label} />;
+        end = link.endIdx;
+      } else {
+        const file = text.slice(i).match(/^\[([^\]]+)\]\(([^():]+(?::\d+(?::\d+)?)?)\)/);
+        if (!file) continue;
+        node = <InlineCode value={file[2]} label={file[1]} />;
+        end = i + file[0].length;
+      }
+    } else {
+      const angle = text[i] === '<';
+      const link = matchBareUrl(text, i + Number(angle));
+      if (!link || (angle && text[link.endIdx] !== '>')) continue;
+      node = <LinkToken href={link.url} />;
+      end = link.endIdx + Number(angle);
     }
-    const parts = token.split(EMOJI_SPLIT_RE);
-    if (parts.length === 1) return token;
-    return parts.map((p, j) => {
-      const kind = EMOJI_TO_ICON[p] as AgentIconKind | undefined;
-      return kind
-        ? <AgentIcon key={`${i}-${j}`} kind={kind} size={13} color="var(--accent-green)" style={{ margin: '0 3px' }} />
-        : p;
-    });
-  });
+    tokens.push(<React.Fragment key={i}>{plain(text.slice(offset, i))}{node}</React.Fragment>);
+    offset = start.lastIndex = end;
+  }
+  return <>{tokens}{plain(text.slice(offset))}</>;
 }
 
 function renderMarkdownTable(tableLines: string[], key: number | string) {

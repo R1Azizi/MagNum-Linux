@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const editor = require('./workspace-editor');
 const { spawnOwnedShell } = require('./platform');
 
 let FS_BIN_CACHE = null;
@@ -67,6 +68,7 @@ const MAX_LINES_PER_BATCH = 1000; // HARD universal cap — every delivery is ON
 class ProjectTools {
   constructor(workspaceDir, ignoredPatterns = []) {
     this.workspaceDir = path.resolve(workspaceDir);
+    this.workspaceId = require('node:crypto').randomUUID();
     this.excludedPaths = new Set();
     this.ignoredPatterns = new Set(ignoredPatterns);
     this.logger = null;
@@ -318,7 +320,11 @@ class ProjectTools {
       const normalizeSpaces = (s) => s.replace(/\u00A0/g, ' ').replace(/[ \t]+/g, ' ').trim();
 
       
-      if (normalizedContent.includes(cleanSearch)) {
+      const offset = normalizedContent.indexOf(cleanSearch);
+      const needsIndent = offset > 0 && cleanReplace.includes('\n') && !cleanSearch.includes('\n') &&
+        /(?:^|\n)[ \t]+$/.test(normalizedContent.slice(0, offset)) &&
+        /^[ \t]*(?:\n|$)/.test(normalizedContent.slice(offset + cleanSearch.length));
+      if (!needsIndent && offset >= 0) {
         return await replaceBlock(cleanSearch, cleanReplace);
       }
 
@@ -326,7 +332,7 @@ class ProjectTools {
       const stripNumbers = (code) => code.split('\n').map((l) => l.replace(/^\s*\d+[\s:|]+\s?/, '')).join('\n');
       const noNumSearch = stripNumbers(cleanSearch);
       const noNumReplace = stripNumbers(cleanReplace);
-      if (normalizedContent.includes(noNumSearch)) {
+      if (!needsIndent && normalizedContent.includes(noNumSearch)) {
         return await replaceBlock(noNumSearch, noNumReplace);
       }
 
@@ -527,6 +533,27 @@ class ProjectTools {
         successful: 0,
         details: patches.map(p => ({ file: p.file, success: false, message: err.message }))
       };
+    }
+  }
+
+  async createNewFile(file, content) {
+    try {
+      editor.checkText(content);
+      editor.target(this.workspaceDir, file, true);
+      const request = { op: 'create_exclusive', workspace: this.workspaceDir, file, content };
+      const result = this._useJsFallback() ? null : await runRustFs(request);
+      // Older bundled helpers can reject an unknown op before any write.
+      const unsupported = result?.error === 'Unknown op: create_exclusive';
+      if (result && !result.success && !unsupported) throw Error(result.error || 'File creation failed');
+      const stamp = !result || unsupported
+        ? editor.createExclusive(this.workspaceDir, file, content, true)
+        : result.creation_stamp;
+      return { success: true, message: 'Created ' + file, edit: {
+        file, isNew: true, replace: content, revision: stamp ? editor.revisionFor(stamp, content) : null,
+        workspace: this.workspaceDir
+      } };
+    } catch (error) {
+      return { success: false, error: error.message };
     }
   }
 

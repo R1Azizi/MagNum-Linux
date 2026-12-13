@@ -3,6 +3,7 @@ import { FileText, X } from 'lucide-react';
 import { Attachment } from '../../types';
 import { openImageViewer } from './ImageViewer';
 import { Language, translations } from '../../i18n/translations';
+import { Tooltip } from './Tooltip';
 
 export const isImageAtt = (a: Attachment) =>
   (a.type || '').startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif|svg|ico)$/i.test(a.name || '');
@@ -31,10 +32,10 @@ export const AttachmentPreview: React.FC<Props> = ({ attachments, variant = 'mes
         if (isImageAtt(att) && src) {
           return (
             <div key={att.id} className="mg-chip-in" style={{ position: 'relative', width: size, height: size, flexShrink: 0 }}>
+              <Tooltip content={att.name} position="top">
               <button
                 type="button"
                 className="hover-bright"
-                title={att.name}
                 onClick={() => openImageViewer(images, Math.max(0, images.findIndex(i => i.src === src)))}
                 style={{
                   width: '100%', height: '100%', padding: 0, display: 'block',
@@ -52,10 +53,11 @@ export const AttachmentPreview: React.FC<Props> = ({ attachments, variant = 'mes
                   onMouseLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; }}
                 />
               </button>
+              </Tooltip>
               {onRemove && (
+                <Tooltip content={t.removeBtn} position="top">
                 <button
                   type="button"
-                  title={t.removeBtn}
                   className="hover-bright"
                   onClick={(e) => { e.stopPropagation(); onRemove(att.id); }}
                   style={{
@@ -68,6 +70,7 @@ export const AttachmentPreview: React.FC<Props> = ({ attachments, variant = 'mes
                 >
                   <X size={10} />
                 </button>
+                </Tooltip>
               )}
             </div>
           );
@@ -79,18 +82,21 @@ export const AttachmentPreview: React.FC<Props> = ({ attachments, variant = 'mes
             fontSize: 11, color: 'var(--text-main)', maxWidth: 220
           }}>
             <FileText size={14} color="var(--accent-green)" style={{ flexShrink: 0 }} />
-            <span title={att.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{att.name}</span>
+            <Tooltip content={att.name} position="top">
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{att.name}</span>
+            </Tooltip>
             <span style={{ color: 'var(--text-dim)', fontSize: 10, flexShrink: 0 }}>{fmtSize(att.size || 0)}</span>
             {onRemove && (
+              <Tooltip content={t.removeBtn} position="top">
               <button
                 type="button"
-                title={t.removeBtn}
                 className="mg-icon-btn"
                 onClick={() => onRemove(att.id)}
                 style={{ color: 'var(--diff-del-text)', padding: 2, flexShrink: 0 }}
               >
                 <X size={11} />
               </button>
+              </Tooltip>
             )}
           </div>
         );

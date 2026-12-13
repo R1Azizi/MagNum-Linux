@@ -1,3 +1,6 @@
+import { FilesPanel } from './FilesPanel';
+import type { WorkspaceEditor } from '../../hooks/workspaceEditor';
+import type { AppSettings } from '../../types';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Editor from '@monaco-editor/react';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -17,6 +20,9 @@ import { ActivityPanel, InspectionContext, useInspectionRuns, WorkspaceChangesPa
 type PanelKey = Exclude<RightPanelTab, null>;
 
 interface InspectorDrawerProps {
+  editor?: WorkspaceEditor;
+  editorSettings: AppSettings;
+  editorTheme: 'dark' | 'light';
   tab: RightPanelTab;
   inspection: InspectionContext;
   openTabs?: PanelKey[];
@@ -269,7 +275,12 @@ const BrowserPanel: React.FC<{ lang?: Language }> = ({ lang = 'en' }) => {
   const t = translations[lang] || translations.en;
   const isFa = lang === 'fa';
   const hostRef = useRef<HTMLDivElement>(null);
-  const [addr, setAddr] = useState('');
+  const [addr, setAddr] = useState(() => embeddedBrowser.getActiveUrl());
+  useEffect(() => {
+    const sync = () => setAddr(embeddedBrowser.getActiveUrl());
+    window.addEventListener('magnum:browser-url', sync);
+    return () => window.removeEventListener('magnum:browser-url', sync);
+  }, []);
   const [pageTitle] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
@@ -498,7 +509,7 @@ const ChangesPanel: React.FC<{
     [pendingPatches]
   );
   useEffect(() => {
-    if (isAndroid && pendingRefs.length) {
+    if (pendingRefs.length) {
       setScope('pending');
       setOpenFiles(Object.fromEntries(pendingRefs.map(edit => [edit.file, true])));
     } else if (isAndroid) {
@@ -747,7 +758,7 @@ const ChangesPanel: React.FC<{
                 >
                   {isOpen ? <ChevronDown size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} /> : <ChevronRight size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />}
                   <span className="code-font" style={{ fontSize: 9.5, fontWeight: 700, color: 'var(--warn-text)', background: 'rgba(250,204,21,0.12)', border: '1px solid rgba(250,204,21,0.25)', borderRadius: 4, padding: '1px 4px', flexShrink: 0 }}>{extBadge(file)}</span>
-                  <span className="code-font selectable-text" style={{ fontSize: 11.5, color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file}</span>
+                  <span className="code-font selectable-text" style={{ fontSize: 11.5, color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{edits.some(edit => editDetails[edit.id]?.isNew) && t.newFileBadge + " · "}{file}</span>
                   <span className="code-font" style={{ fontSize: 11, color: 'var(--diff-add-text)', flexShrink: 0 }}>+{added}</span>
                   {deleted > 0 && <span className="code-font" style={{ fontSize: 11, color: 'var(--diff-del-text)', flexShrink: 0 }}>-{deleted}</span>}
                   <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -972,7 +983,7 @@ function AndroidReviewPanel({ review, lang, onDecision, onStop }: {
 
 export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   tab, inspection, openTabs = [], onSelectTab, onCloseTab, onAddTab,
-  pendingPatches, editDetails = {}, onRequestEditsIds, messages, revertedIds, onRevertEdits, fileTree, selectedFileName, selectedFileContent,
+  isRunning, editor, editorSettings, editorTheme, pendingPatches, editDetails = {}, onRequestEditsIds, messages, revertedIds, onRevertEdits, fileTree, selectedFileName, selectedFileContent,
   onClose, onApprovePatch, onRejectPatch, onOpenFile, fileTreeTruncated, androidPreview, onPreviewAction,
   pendingCommand, onApproveCommand, onRejectCommand, lang = 'en',
   termLines, termCwd, terminalRunning, onTerminalInput, onTerminalInterrupt, onTerminalRestart,
@@ -1147,7 +1158,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
         {tab === 'terminal' && (
           <LiveTerminalPanel running={terminalRunning} lines={termLines} cwd={termCwd} onInput={onTerminalInput} onInterrupt={onTerminalInterrupt} onRestart={onTerminalRestart} help={androidCommandHelp} lang={lang} />
         )}
-        {tab === 'files' && (
+        {tab === 'files' && editor && !isAndroid && <FilesPanel key={editor.workspaceId} editor={editor}
+          settings={editorSettings} theme={editorTheme} tree={fileTree} lang={lang} busy={isRunning} />}
+        {tab === 'files' && (!editor || isAndroid) && (
           <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
             <div style={{ flex: isAndroid ? '0 0 min(190px, 40%)' : '0 0 190px', minWidth: 0, borderRight: '1px solid var(--border-subtle)', overflowY: 'auto', padding: '6px 4px' }}>
               {isAndroid && !fileTree.length && <p>{t.androidNoFiles}</p>}

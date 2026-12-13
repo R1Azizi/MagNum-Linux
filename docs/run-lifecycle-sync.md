@@ -17,54 +17,54 @@ All 59 paths are listed below. Paths are relative to MagNum except for the root 
 
 | Upstream path | Disposition and remaining work |
 |---|---|
-| `src/App.tsx` | Adapt queue, Stop, rerun, completion and access UI. Hold editor, research and link handling. |
-| `src/App.css` | Adapt queue, notice and banner layout. Hold editor and explorer styles. |
-| `src/hooks/useMagNumSocket.ts` | Adapt terminal admission, new-chat adoption, retry and request correlation. Hold file mutation and refresh events. |
-| `src/types/index.ts` | Adapt QueuedPrompt and supported preferences. Hold file metadata, edit flags and future settings. |
+| `src/App.tsx` | Adapt queue, Stop, rerun, completion, editor admission, link routing and workspace-scoped revert. Hold research. |
+| `src/App.css` | Adapt queue, notice, banner and editor layout. |
+| `src/hooks/useMagNumSocket.ts` | Adapt terminal admission, new-chat adoption, retry and request correlation. Admit desktop editor packets by workspace and request. |
+| `src/types/index.ts` | Add editor request and preview metadata, new-file flags and the desktop capability. Hold future settings. |
 | `src/utils/appSettings.ts` | Adapt completion sound, attention preferences and Enter behavior. Hold warning, research and network policy. Never widen stored workspace restrictions. |
 | `src/components/settings/SettingsView.tsx` | Adapt desktop-only queue and completion controls. Hold unsupported policies. |
-| `src/i18n/translations.ts` | Adapt English and Persian queue and completion strings. Hold other feature strings with their consumers. |
+| `src/i18n/translations.ts` | Add English and Persian queue, completion, editor, link and updater strings. |
 | `src/components/chat/ChatInputBar.tsx` | Adapt queue, removal, interrupt, Stop and attachment timing. Hold unrelated presentation changes. |
 | `src/components/chat/InaccessibleChatNotice.tsx` | Adapt retry, account and explicit new-chat choices. Keep fork status labels and navigation. |
 | `src/components/chat/EmptyState.tsx` | Keep 2A preferences. Running tasks use ChatInputBar. Hold tooltip polish. |
-| `src/components/chat/MessageList.tsx` | Keep existing rerun callback and skill extraction. App handles queueing. Hold edit and research summaries. |
-| `src/components/chat/ThinkingModeButton.tsx` | Hold tooltip changes. Preserve existing provider controls. |
+| `src/components/chat/MessageList.tsx` | Preserve rerun and skill behavior. Show edit summaries for agent-created files. Hold research summaries. |
+| `src/components/chat/ThinkingModeButton.tsx` | Adapt tooltips and preserve provider controls. |
 | `src-tauri/capabilities/default.json` | Adapt attention permission in separate desktop-attention.json to exclude the embedded browser and Android. |
-| `src-tauri/resources/backend/server.js` | Adapt provider settling, access outcomes, cleanup and single-use continuation checks. Hold research, networking and file mutation hunks. |
-| `src-tauri/resources/backend/agent.js` | Adapt malformed-response failure classification. Hold research, command policy and file creation review. |
+| `src-tauri/resources/backend/server.js` | Adapt provider and run ownership, workspace-scoped file operations, refresh events and edit reverts. Hold research and networking. |
+| `src-tauri/resources/backend/agent.js` | Integrate reviewed exclusive creation and record successful creates in edit history. Preserve malformed-response checks. Hold research and command policy. |
 | `src-tauri/resources/backend/browser-driver.js` | Adapt focused composer and scoped generation detection. Retain existing send fallback and verification. |
 | `src-tauri/resources/backend/chatgpt-driver.js` | Adapt focus under route checks. Reject upstream fallback to any conversation URL. Preserve exact message ID and reply binding. |
 | `src-tauri/resources/backend/gemini-driver.js` | Adapt focus under route checks. Keep preference dialog and reply ownership. |
 | `src-tauri/resources/backend/zai-driver.js` | Adapt focus and guest recognition. Keep first-turn evidence, effort, account and Stop verification. |
 | `src-tauri/resources/backend/stealth.js` | Keep Playwright, Linux discovery and existing context release. Focus the selected input in each driver. Hold proxy and HTTP settings. |
-| `src-tauri/resources/backend/tools.js` | Keep 2A workspace scope. Hold indexing, write and filtering changes. |
-| `src-tauri/resources/backend/edit-store.js` | Hold is_new migration alongside fork run_id. |
+| `src-tauri/resources/backend/tools.js` | Preserve workspace read scope and capture an identity-bound receipt for exclusive creation. Align multiline patch indentation. Hold indexing and broader filtering changes. |
+| `src-tauri/resources/backend/edit-store.js` | Migrate new-file and receipt columns alongside run_id. Preserve existing message and run links and validate creation ownership before revert. |
 | `src-tauri/resources/backend/web-research.js` | Hold research and browser fallback. |
 | `src-tauri/resources/backend/package.json` | Hold research dependencies and retain MCP script. |
 | `src-tauri/resources/backend/package-lock.json` | Hold lock regeneration pending Node 22.12 compatibility. |
-| `src/components/inspector/FilesPanel.tsx` | Hold desktop editor and mutations. |
-| `src/components/inspector/InspectorDrawer.tsx` | Hold editor and embedded-browser integration. Preserve activity and Android previews. |
+| `src/components/inspector/FilesPanel.tsx` | Integrate desktop tabs, previews, drafts, editor and file mutations. |
+| `src/components/inspector/InspectorDrawer.tsx` | Wire desktop editor, new-file review and embedded browser address updates. Preserve Activity and Android previews. |
 | `src/components/layout/ConnectionDock.tsx` | Keep existing account controls. Hold layout polish. |
 | `src/components/layout/LeftSidebar.tsx` | Hold layout and explorer changes. |
-| `src/components/layout/TopMenuBar.tsx` | Hold tooltip changes. |
-| `src/components/modals/ContextMenuHost.tsx` | Hold filesystem actions. |
-| `src/components/modals/FilterModal.tsx` | Keep 2A filter wiring. Hold tooltip changes. |
-| `src/components/shared/AttachmentViews.tsx` | Keep existing attachment previews. Hold presentation changes. |
-| `src/components/shared/EditDiff.tsx` | Hold new-file rendering. |
-| `src/components/shared/FolderPickerModal.tsx` | Hold picker polish. |
-| `src/components/shared/ImageViewer.tsx` | Hold viewer polish. |
-| `src/components/shared/LinkPreview.tsx` | Hold link previews. |
-| `src/components/shared/NethersLogo.tsx` | Hold title changes. |
-| `src/components/shared/ProviderLogo.tsx` | Hold title changes. |
-| `src/components/shared/RepoPicker.tsx` | Hold picker polish. |
-| `src/components/shared/Tooltip.tsx` | Hold shared tooltip changes. |
-| `src/components/update/UpdateGate.css` | Hold update styling. |
-| `src/components/update/UpdateGate.tsx` | Hold release notes and progress changes. Preserve Linux and Android bypass. |
-| `src/styles/animations.css` | Hold visual refinements. |
+| `src/components/layout/TopMenuBar.tsx` | Adapt tooltips and preserve menu actions. |
+| `src/components/modals/ContextMenuHost.tsx` | Integrate link actions. Hold additional filesystem context-menu actions. |
+| `src/components/modals/FilterModal.tsx` | Adapt tooltips and preserve 2A filter wiring. |
+| `src/components/shared/AttachmentViews.tsx` | Adapt presentation and preserve attachment previews. |
+| `src/components/shared/EditDiff.tsx` | Render new-file diffs, including empty creations. |
+| `src/components/shared/FolderPickerModal.tsx` | Adapt picker presentation. |
+| `src/components/shared/ImageViewer.tsx` | Adapt viewer presentation. |
+| `src/components/shared/LinkPreview.tsx` | Integrate desktop link previews. |
+| `src/components/shared/NethersLogo.tsx` | Adapt title handling. |
+| `src/components/shared/ProviderLogo.tsx` | Adapt title handling. |
+| `src/components/shared/RepoPicker.tsx` | Adapt picker presentation. |
+| `src/components/shared/Tooltip.tsx` | Integrate tooltip presentation and keyboard focus behavior. |
+| `src/components/update/UpdateGate.css` | Integrate updater presentation. |
+| `src/components/update/UpdateGate.tsx` | Adapt release-note and progress presentation. Preserve the existing native updater flow and Linux and Android bypass. |
+| `src/styles/animations.css` | Integrate presentation animations. |
 | `src/utils/agentIcons.tsx` | Hold new tool icons. |
-| `src/utils/embeddedBrowser.ts` | Hold webview animation and navigation changes. |
-| `src/utils/language.ts` | Hold editor language mapping. |
-| `src/utils/markdown.tsx` | Keep 2A code block styling. Hold link and file resolution changes. |
+| `src/utils/embeddedBrowser.ts` | Open chat links in the browser drawer and reuse webview creation during navigation. |
+| `src/utils/language.ts` | Integrate editor language mapping. |
+| `src/utils/markdown.tsx` | Adapt link and workspace file references. Preserve 2A code block styling. |
 | `package.json` | Hold release version. |
 | `package-lock.json` | Hold release version. |
 | `src-tauri/Cargo.toml` | Hold release version. |
@@ -104,3 +104,38 @@ The first batch passed 20/20. The second passed 31/32 during development. A new 
 The tests use local provider pages, simulated Android IPC and browser audio instrumentation. They do not verify live provider accounts, native Android behavior, audible playback or Linux desktop attention delivery.
 
 The full serialized run passed 57/57 with no skips, including the final six desktop queue and access cases. The Linux capability scope and the ledger's exact match to the 59 pinned paths were checked separately.
+
+## Task 2C editor and edit history
+
+The candidate continues from `bd768c442514210ce9a60ec3c5c110d82da274f6`. The table records the combined Task 2A through 2C dispositions. Research, network settings, indexing, Windows packaging and release work remain deferred.
+
+- The desktop editor keys requests to a workspace instance and checks file revisions before save, rename or delete. A reload or incoming change preserves unsaved text until explicit discard. A workspace switch or disconnect retains dirty drafts in memory and requires a reload before saving against the new workspace instance.
+- Desktop mutations are blocked during a run. Android uses its existing preview, native review and tool dispatch. Android receives no desktop editor or revert controls.
+- The edit migration checks existing columns inside a SQLite transaction. Existing rows preserve their IDs, message and run links, diffs and statuses. Reviewed creations use the filesystem helper to publish completed bytes without overwriting an existing path. The helper returns a creation stamp from its open handle on Unix. Older helpers that explicitly reject the operation use the same staged creation in JavaScript. A revert requires the original session, workspace, and matching file identity and bytes.
+- Fork paths outside the 59 upstream paths include `workspace-editor.js`, `workspaceEditor.ts`, the filesystem helper, the Linux SQLite startup flag, and the acceptance fixtures.
+
+### Task 2C verification
+
+Run from `MagNum`. Node 22.12.0 and `/usr/bin/chromium` were used. The suite sets `NODE_OPTIONS` so backend subprocesses inherit both experimental flags.
+
+```sh
+export PATH=/tmp/2a-node/node_modules/node-linux-x64/bin:$PATH
+node --version
+FORCE_FS_BUILD=1 npm run build:fs
+cargo test --locked --manifest-path src-tauri/magnum-fs/Cargo.toml
+npm run build:frontend
+NODE_OPTIONS='--experimental-sqlite --experimental-strip-types' node --test --test-concurrency=1 tests/*.test.cjs > /tmp/magnum-2c-node22-suite.log 2>&1
+NODE_OPTIONS='--experimental-sqlite --experimental-strip-types --disable-warning=ExperimentalWarning' node --test --test-concurrency=1 tests/*.test.cjs > /tmp/magnum-2c-node22-final.log 2>&1
+```
+
+The first serialized run passed 60 of 61. The MCP cancellation case captured the type-stripping warning in the peer command's output. The rerun suppresses Node's experimental warnings while retaining ordinary warnings and both experimental features.
+
+The final serialized run passed all 61 tests with zero skips. The filesystem helper was rebuilt and all 12 Rust tests passed. The frontend build succeeded.
+
+The Linux launch probe compiled the `Command` construction from `src-tauri/src/lib.rs` with `rustc --edition=2021` and ran it with `NODE_OPTIONS` unset. The Node 22.12.0 child opened a loopback port and wrote its readiness token. Its process arguments placed `--experimental-sqlite` before `server.js`.
+
+The rebuilt helper also returned an error with an empty destination directory when a Linux file size limit forced a partial write in the staging file.
+
+The built desktop UI preserved an unsaved draft after a rejected stale save and after leaving and returning to the workspace. The frontend build emitted Vite chunk-size and mixed import warnings.
+
+Remaining platform checks include installed Linux startup and WebKit behavior, native Android storage and review on a device, and native Windows updater and packaging. The Windows UI fixture exercises the existing updater IPC flow with simulated responses.

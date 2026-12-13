@@ -11,6 +11,7 @@ const { WebSocketServer } = require('ws');
 const { remoteProvider, conversationPath, sameConversation, isNewPage, diagnosisStatus, accountIdentity } = require('./conversation-access');
 const { launchStealthContext, releaseProviderContext, selectProviderTab, providerSignInTab } = require('./stealth');
 const ProjectTools = require('./tools');
+const editor = require('./workspace-editor');
 const DeepSeekDriver = require('./browser-driver');
 const GeminiDriver = require('./gemini-driver');
 const ChatGptDriver = require('./chatgpt-driver');
@@ -145,7 +146,7 @@ async function scanWorkspaceTree(baseDir, currentRel = '', maxDepth = 6, ignored
   const result = [];
   for (const entry of entries) {
     
-    if (ignoredList.includes(entry.name)) continue;
+    if (entry.isSymbolicLink() || ignoredList.includes(entry.name)) continue;
     
     const entryRel = currentRel ? `${currentRel}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
@@ -498,15 +499,15 @@ async function restoreLastWorkspace() {
     currentTools = new ProjectTools(p, activeIgnoredList);
     currentTools.setLogger((line, kind) => logTerminal(line, kind));
     const tree = await scanWorkspaceTree(p);
-    broadcast({ event: 'workspace_loaded', path: p, tree });
+    broadcast({ event: 'workspace_loaded', workspaceId: currentTools.workspaceId, path: p, tree });
     pushRecentWorkspace(p);
     logTerminal(`Workspace restored: ${p}`, 'sys');
   } catch {}
 }
 
-function broadcast(data) {
+function broadcast(data, except) {
   wss.clients.forEach(client => {
-    if (client.readyState === 1) client.send(JSON.stringify(data));
+    if (client !== except && client.readyState === 1) client.send(JSON.stringify(data));
   });
 }
 
@@ -2311,7 +2312,8 @@ async function executePrompt(data, run) {
     assertSendTarget();
     const skill = typeof data.skill === 'string' ? data.skill : null;
 
-    const agent = new CodingAgent(driver, currentTools, (event, payload) => {
+    const tools = currentTools;
+    const agent = new CodingAgent(driver, tools, (event, payload) => {
       if (activeRun !== run) return;
       if (event === 'tool_started' || event === 'tool_result') {
         const label = toolSteps[payload.action] || 'Running tool';
@@ -2319,12 +2321,6 @@ async function executePrompt(data, run) {
           ? label + (payload.target ? ' · ' + payload.target : '') : 'Processing tool result');
         return;
       }
-      if (event === 'file_written') {
-        const [edit] = editStore.addEdits(taskSessionId, 0, [{ file: payload.file, ...payload.edit }], 'written', run.id);
-        recordActivity(run, 'file_edit', { target: payload.file, editId: edit?.id, message: 'File written' });
-        return;
-      }
-
       if (event === 'provider_prompt_sent') {
         if (run.promptSent) return;
         run.promptSent = true;
@@ -2420,10 +2416,12 @@ async function executePrompt(data, run) {
       if (event === 'agent_message') {
         let editSummaries;
         if (Array.isArray(payload.edits) && payload.edits.length > 0) {
-          editSummaries = editStore.addEdits(taskSessionId, 0, payload.edits, 'applied', run.id);
+          editSummaries = editStore.addEdits(taskSessionId, 0, payload.edits.map(edit => ({ ...edit, workspace: tools.workspaceDir })), 'applied', run.id);
           for (const edit of editSummaries) {
-            recordActivity(run, 'file_edit', { target: edit.file, editId: edit.id, message: 'Patch applied' });
+            recordActivity(run, 'file_edit', { target: edit.file, editId: edit.id, message: edit.isNew ? 'File written' : 'Patch applied' });
+            invalidateFile(tools, edit.file);
           }
+          if (editSummaries.some(edit => edit.isNew)) void refreshTree(tools);
         }
         const saved = sessionStore.appendMessage(taskSessionId, {
           role: payload.role || 'agent',
@@ -2549,9 +2547,53 @@ async function executePrompt(data, run) {
   }
 }
 
+const treeScans = new WeakMap();
+async function refreshTree(tools) {
+  const scan = {};
+  treeScans.set(tools, scan);
+  const tree = await scanWorkspaceTree(tools.workspaceDir);
+  if (tools === currentTools && treeScans.get(tools) === scan) {
+    broadcast({ event: 'workspace_loaded', path: tools.workspaceDir, workspaceId: tools.workspaceId, tree });
+  }
+}
+
+function invalidateFile(tools, filename, action, except) {
+  if (tools === currentTools && filename) broadcast({ event: 'file_changed', workspaceId: tools.workspaceId, filename, action }, except);
+}
+
+const editorActions = new Set(['read_file', 'save_file', 'create_workspace_item', 'rename_workspace_item', 'delete_workspace_item', 'refresh_files']);
+
+async function handleEditor(ws, data) {
+  const { action, requestId, workspaceId, filename } = data;
+  const event = action === 'read_file' ? 'file_content' : action === 'save_file' ? 'file_save_result' : 'workspace_item_result';
+  const reply = fields => {
+    if (ws.readyState === 1) ws.send(JSON.stringify({ event, action, requestId, workspaceId, filename, ...fields }));
+  };
+  if (typeof requestId !== 'string' || !requestId || requestId.length > 128) return;
+  const tools = currentTools;
+  if (!tools || workspaceId !== tools.workspaceId) return reply({ ok: false, error: 'Workspace changed' });
+  if (action === 'refresh_files') {
+    await refreshTree(tools);
+    return reply({ ok: tools === currentTools });
+  }
+  if (action !== 'read_file' && (activeRun || runtimeWork.size)) return reply({ ok: false, error: 'Workspace busy' });
+  let result;
+  try {
+    result = editor.operate(tools.workspaceDir, data);
+  } catch (error) {
+    return reply({ ok: false, error: error.message });
+  }
+  reply({ ok: true, ...result });
+  if (action === 'read_file') return;
+  invalidateFile(tools, filename, action, action === 'save_file' ? ws : undefined);
+  if (result.newPath) invalidateFile(tools, result.newPath);
+  broadcast({ event: 'run_activity_changed' });
+  if (action !== 'save_file') await refreshTree(tools);
+}
+
 const runtimeWork = new Set();
 const runtimeChanges = new Set([
-  'choose_folder', 'update_ignored_list',
+  'choose_folder', 'update_ignored_list', 'revert_edits',
   'switch_provider_account', 'login', 'open_browser', 'connect_gemini', 'open_gemini_browser', 'connect_chatgpt', 'open_chatgpt_browser', 'connect_zai', 'open_zai_browser',
   'logout', 'logout_gemini', 'logout_chatgpt', 'logout_zai', 'confirm_login', 'new_chat', 'load_session', 'delete_session',
   'stage_attachments', 'unstage_attachment', 'sync_with_deepseek', 'open_workspace', 'set_workspace', 'start_scratch',
@@ -2565,7 +2607,7 @@ wss.on('connection', (ws) => {
   ws.send(JSON.stringify({ event: 'execution_state', settings: appSettings, session: runningSession, run: activeRun && describeRun(activeRun), commandId: termShell?.id || null, cwd: termCwd,
     pendingPatches: pendingPatch?.summaries || [], pendingCommand: pendingCommand?.command || null,
     captcha: activeRun?.captchaActive || verificationPage ? { active: true, message: tS('captchaWait') } : null,
-    capabilities: { runActivity: true, gitChanges: true } }));
+    capabilities: { runActivity: true, gitChanges: true, workspaceEditor: true } }));
   console.log('🔌 MagNum UI connected to Engine');
   
   ws.on('message', async (raw) => {
@@ -2579,6 +2621,10 @@ wss.on('connection', (ws) => {
     let finishChange;
     let change;
     try {
+    if (editorActions.has(data.action)) {
+      await handleEditor(ws, data);
+      return;
+    }
     if (activeRun && runtimeChanges.has(data.action)) {
       ws.send(JSON.stringify({ event: 'runtime_busy', ...describeRun(activeRun) }));
       return;
@@ -2749,7 +2795,7 @@ wss.on('connection', (ws) => {
          currentTools.setLogger((line, kind) => logTerminal(line, kind));
          const tree = await scanWorkspaceTree(targetPath);
 
-         broadcast({ event: 'workspace_loaded', path: targetPath, tree });
+         broadcast({ event: 'workspace_loaded', workspaceId: currentTools.workspaceId, path: targetPath, tree });
          pushRecentWorkspace(targetPath);
          await saveLastWorkspace(targetPath);
          logTerminal(`Workspace loaded: ${targetPath}`, 'sys');
@@ -2771,12 +2817,6 @@ wss.on('connection', (ws) => {
         if (tools === currentTools) ws.send(JSON.stringify({ event: 'file_content', filename: data.filename, content }));
       }
       return;
-    }
-
-    if (data.action === 'read_file') {
-      if (!currentTools) return;
-      const res = await currentTools.readMultipleFiles([data.filename]);
-      broadcast({ event: 'file_content', filename: data.filename, content: res[data.filename] });
     }
 
     if (data.action === 'get_run_history' || data.action === 'get_run_activity') {
@@ -3020,7 +3060,7 @@ wss.on('connection', (ws) => {
               currentTools = new ProjectTools(pick.path, activeIgnoredList);
               currentTools.setLogger((line, kind) => logTerminal(line, kind));
               const tree = await scanWorkspaceTree(pick.path);
-              broadcast({ event: 'workspace_loaded', path: pick.path, tree });
+              broadcast({ event: 'workspace_loaded', workspaceId: currentTools.workspaceId, path: pick.path, tree });
               pushRecentWorkspace(pick.path);
               await saveLastWorkspace(pick.path);
               logTerminal(`Workspace loaded: ${pick.path}`, 'sys');
@@ -3099,15 +3139,7 @@ wss.on('connection', (ws) => {
       if (currentTools) {
         currentTools.setIgnoredPatterns(activeIgnoredList);
       }
-      const targetPath = currentTools?.workspaceDir;
-      if (targetPath) {
-        try {
-          const tree = await scanWorkspaceTree(targetPath, '', 6, activeIgnoredList);
-          broadcast({ event: 'workspace_loaded', path: targetPath, tree });
-        } catch (err) {
-          console.error('Error rescanning tree:', err);
-        }
-      }
+      if (currentTools) await refreshTree(currentTools);
     }
       if (data.action === 'get_terminal_logs') {
     ws.send(JSON.stringify({ event: 'terminal_history', logs: terminalLogs }));
@@ -3157,7 +3189,7 @@ wss.on('connection', (ws) => {
           currentTools = new ProjectTools(p, activeIgnoredList);
           if (typeof currentTools.setLogger === 'function') currentTools.setLogger((line, kind) => logTerminal(line, kind));
           const tree = await scanWorkspaceTree(p);
-          broadcast({ event: 'workspace_loaded', path: p, tree });
+          broadcast({ event: 'workspace_loaded', workspaceId: currentTools.workspaceId, path: p, tree });
           broadcast({ event: 'agent_status', text: tS('workspaceLoaded', path.basename(p)) });
           pushRecentWorkspace(p);
           if (typeof saveLastWorkspace === 'function') saveLastWorkspace(p);
@@ -3173,7 +3205,7 @@ wss.on('connection', (ws) => {
           currentTools = new ProjectTools(scratchDir, activeIgnoredList);
           if (typeof currentTools.setLogger === 'function') currentTools.setLogger((line, kind) => logTerminal(line, kind));
           const tree = await scanWorkspaceTree(scratchDir);
-          broadcast({ event: 'workspace_loaded', path: scratchDir, tree });
+          broadcast({ event: 'workspace_loaded', workspaceId: currentTools.workspaceId, path: scratchDir, tree });
           logTerminal(`Scratch workspace created: ${scratchDir}`, 'sys');
           broadcast({ event: 'agent_status', text: tS('scratchReady') });
         } catch (err) {
@@ -3187,21 +3219,42 @@ wss.on('connection', (ws) => {
       if (data.action === 'approve_patch') {
       if (pendingPatch) recordActivity(activeRun, 'approval', { action: 'patch_file', status: 'approved' }, 'Processing patch approval');
       activeRun.agent?.resolvePendingPatch(true);
-      if (pendingPatch) { editStore.setStatus(pendingPatch.ids, 'applied'); pendingPatch = null; }
+      if (pendingPatch) { editStore.setStatus(pendingPatch.ids, 'approved'); pendingPatch = null; }
       broadcast({ event: 'patch_result', runId: data.runId, success: true, message: tS('patchApproved') });
     }
 
     if (data.action === 'revert_edits') {
-      (async () => {
-        const ids = Array.isArray(data.editIds) ? data.editIds : [];
+        const tools = currentTools;
+        const sessionId = currentSessionId;
+        const reply = results => {
+          const packet = { event: 'edits_reverted', results, sessionId: data.sessionId, workspaceId: data.workspaceId };
+          if (ws.readyState === 1) ws.send(JSON.stringify(packet));
+        };
+        if (!tools || data.workspaceId !== tools.workspaceId || !sessionId || data.sessionId !== sessionId) {
+          reply([{ success: false, message: 'Chat or workspace changed' }]);
+          return;
+        }
+        const ids = Array.isArray(data.editIds) ? [...new Set(data.editIds.filter(Number.isSafeInteger))] : [];
         const details = editStore.getDetails(ids);
         const results = [];
         for (const d of details) {
-          if (d.truncated || d.status === 'written') {
+          try {
+            if (d.isNew) {
+              editStore.revertCreation(d.id, sessionId, tools.workspaceDir);
+              invalidateFile(tools, d.file, 'delete_workspace_item');
+              results.push({ id: d.id, file: d.file, success: true });
+              continue;
+            }
+            if (!editStore.canRevert(d.id, sessionId, tools.workspaceDir)) throw Error('Edit not available in this workspace');
+            editor.target(tools.workspaceDir, d.file);
+          } catch (error) {
+            results.push({ id: d.id, file: d.file, success: false, message: error.message });
+            continue;
+          }
+          if (d.truncated || d.status !== 'applied') {
             results.push({ id: d.id, file: d.file, success: false, message: 'This diff cannot be reverted from edit history.' });
             continue;
           }
-          if (!currentTools) { results.push({ id: d.id, file: d.file, success: false, message: 'No workspace open' }); continue; }
           const cur = [];
           const orig = [];
           for (const l of d.diff) {
@@ -3212,13 +3265,20 @@ wss.on('connection', (ws) => {
           const search = cur.join('\n');
           const replace = orig.join('\n');
           if (!search && !replace) { results.push({ id: d.id, file: d.file, success: false, message: 'Empty diff' }); continue; }
-          const res = await currentTools.patchFile(d.file, search, replace);
-          if (res.success) editStore.setStatus([d.id], 'reverted');
+          const res = await tools.patchFile(d.file, search, replace);
+          if (res.success) {
+            editStore.setStatus([d.id], 'reverted');
+            invalidateFile(tools, d.file);
+          }
           results.push({ id: d.id, file: d.file, success: res.success, message: res.message || res.error });
         }
-        broadcast({ event: 'edits_reverted', results });
-        if (results.some(result => result.success)) broadcast({ event: 'run_activity_changed' });
-      })();
+        reply(results);
+        const reverted = results.filter(result => result.success);
+        if (reverted.length) {
+          broadcast({ event: 'edits_reverted', results: reverted, sessionId, workspaceId: tools.workspaceId }, ws);
+          broadcast({ event: 'run_activity_changed' });
+          await refreshTree(tools);
+        }
     }
 
     if (data.action === 'reject_patch') {
@@ -3276,8 +3336,12 @@ wss.on('connection', (ws) => {
     ws.send(JSON.stringify({ event: 'chatgpt_think_status', initial: true, enabled: chatgptThinkEnabled }));
     if (currentTools) {
       try {
-        const tree = await scanWorkspaceTree(currentTools.workspaceDir);
-        ws.send(JSON.stringify({ event: 'workspace_loaded', path: currentTools.workspaceDir, tree }));
+        const tools = currentTools;
+        const scan = treeScans.get(tools);
+        const tree = await scanWorkspaceTree(tools.workspaceDir);
+        if (tools === currentTools && treeScans.get(tools) === scan) {
+          ws.send(JSON.stringify({ event: 'workspace_loaded', workspaceId: tools.workspaceId, path: tools.workspaceDir, tree }));
+        }
       } catch {}
     }
     

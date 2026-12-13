@@ -8,9 +8,9 @@ export interface Attachment {
   file?: string;
 }
 
-export interface EditSummary { id: number; file: string; added: number; deleted: number; status?: string; }
+export interface EditSummary { isNew?: boolean; id: number; file: string; added: number; deleted: number; status?: string; }
 export interface DiffLineData { type: 'add' | 'del' | 'ctx'; text: string; }
-export interface EditDetail { id: number; file: string; status?: string; added: number; deleted: number; truncated?: boolean; diff: DiffLineData[]; }
+export interface EditDetail { isNew?: boolean; id: number; file: string; status?: string; added: number; deleted: number; truncated?: boolean; diff: DiffLineData[]; }
 
 export interface ChatMessage {
   id: string;
@@ -98,6 +98,7 @@ export interface RunDescriptor {
 }
 
 export interface InspectionCapabilities {
+  workspaceEditor?: boolean;
   runActivity: boolean;
   gitChanges: boolean;
 }
@@ -272,4 +273,25 @@ export interface QueuedPrompt extends RunDescriptor {
   autoApproveCommand: boolean;
   ignoredPatterns: string[];
   interruptId?: string;
+}
+
+export interface FileContentMeta {
+  revision?: string;
+  isBinary?: boolean;
+  imageDataUrl?: string;
+  isDir?: boolean;
+  error?: string;
+}
+
+export type EditorAction = 'read_file' | 'save_file' | 'create_workspace_item' |
+  'rename_workspace_item' | 'delete_workspace_item' | 'refresh_files';
+export interface EditorReply extends FileContentMeta {
+  event: string;
+  action: EditorAction;
+  workspaceId: string;
+  requestId: string;
+  filename: string;
+  content?: string;
+  newPath?: string;
+  ok: boolean;
 }

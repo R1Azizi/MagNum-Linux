@@ -1506,20 +1506,28 @@ MANDATORY FORMAT: Reply ONLY with ONE fenced \`\`\`json code block (first line M
         }
 
         consecutiveMalformedRetries = 0;
-        console.log(`📄 Creating file: ${file}`);
-        this.emit('agent_message', {
-          role: 'agent',
-          text: fullThought || this.L().creatingFileMsg(file),
-          thought: fullThought,
-          action: 'create_file',
-          file
-        });
+        if (!options.autoApplyPatch) {
+          this.emit('agent_status', { text: this.L().statusWaitPatch(file) });
+          const approved = await new Promise(resolve => {
+            this.patchResolver = resolve;
+            this.emit('patch_proposed', { file, patches: [{ file, isNew: true, replace: content }] });
+          });
+          if (this.isStopped) break;
+          if (!approved) {
+            this.emit('agent_message', { role: 'agent', text: L.rejected(file), action: 'create_file', file });
+            lastSentMessage = 'TOOL RESULT: The user rejected file creation. Do not retry it.';
+            await this.driver.sendMessage(lastSentMessage, { provider: options.provider, lang: this.lang });
+            continue;
+          }
+        }
         this.emit('agent_status', { text: this.L().statusCreatingFile(file) });
-        const createResult = await this.observeTool('create_file', file,
-          () => this.tools.createFile(file, content, { captureEdits: true }));
-        if (createResult.success) this.emit('file_written', { file, edit: createResult.edit });
+        const createResult = await this.observeTool('create_file', file, () => this.tools.createNewFile(file, content));
         const { edit, ...createFeedback } = createResult;
-        if (createResult && createResult.success) this.mutationsApplied++;
+        if (createResult.success) this.mutationsApplied++;
+        this.emit('agent_message', {
+          role: 'agent', text: createResult.success ? this.L().creatingFileMsg(file) : createResult.error,
+          thought: fullThought, action: 'create_file', file, edits: edit ? [edit] : []
+        });
 
         toolFeedback = `TOOL RESULT:\n\`\`\`json\n${JSON.stringify(createFeedback, null, 2)}\n\`\`\``;
       }

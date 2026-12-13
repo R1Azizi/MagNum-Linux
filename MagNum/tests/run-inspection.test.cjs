@@ -177,6 +177,17 @@ test('Linux sidebar shows a stopped run after reconnecting and reopening the app
   assert.equal(await changes.getByText(/preexisting context|preexisting name|concurrent\.txt|mixed\.txt/).count(), 0);
   await openPanel('Edit Review');
   await ui.getByText('All Chat Changes', { exact: true }).waitFor();
+  const { workspaceId } = await engine.event('workspace_loaded', event => event.path === workspace);
+  engine.send('get_run_activity', { activityRunId: run.runId, sessionId, provider: 'deepseek', requestId: 'creation-activity' });
+  const creation = await engine.event('run_activity', event => event.requestId === 'creation-activity');
+  const createdEdit = creation.activity.edits.find(edit => edit.file === 'created.txt');
+  engine.send('revert_edits', { editIds: [createdEdit.id], sessionId, workspaceId: 'stale' });
+  assert.equal((await engine.event('edits_reverted', event => event.workspaceId === 'stale')).results[0].success, false);
+  assert.equal(await fs.readFile(path.join(workspace, 'created.txt'), 'utf8'), 'written by MagNum');
+  engine.send('revert_edits', { editIds: [createdEdit.id], sessionId, workspaceId });
+  const reverted = await engine.event('edits_reverted', event => event.workspaceId === workspaceId);
+  assert.equal(reverted.results[0].success, true);
+  await assert.rejects(fs.stat(path.join(workspace, 'created.txt')), { code: 'ENOENT' });
   await openPanel('Changes');
 
   engine.send('open_workspace', { path: nonGit });

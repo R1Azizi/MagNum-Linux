@@ -24,12 +24,14 @@ type MenuState =
  markdownTable: string;
  messageId: string;
  }
+ | { kind: 'link'; x: number; y: number; url: string }
  | { kind: 'message'; x: number; y: number; messageId: string; selectedText: string };
 
 interface ContextMenuHostProps {
  lang?: Language;
  activeWorkspace: string;
  isNewChat: boolean;
+ onOpenLink: (url: string, external: boolean) => void;
  onOpenFile: (relPath: string) => void;
  onRevealInExplorer?: (relPath: string) => void;
  getMessageText: (msgId: string) => string;
@@ -224,6 +226,7 @@ export const ContextMenuHost: React.FC<ContextMenuHostProps> = ({
  lang = 'en',
  activeWorkspace,
  isNewChat,
+ onOpenLink,
  onOpenFile,
  onRevealInExplorer,
  getMessageText,
@@ -273,6 +276,12 @@ export const ContextMenuHost: React.FC<ContextMenuHostProps> = ({
  e.preventDefault();
  const messageId = msgEl.getAttribute('data-message-id') || '';
 
+ const url = target.closest('[data-link-url]')?.getAttribute('data-link-url');
+ if (url) {
+ setPos({ left: e.clientX, top: e.clientY });
+ setMenu({ kind: 'link', x: e.clientX, y: e.clientY, url });
+ return;
+ }
  const fileEl = target.closest('[data-file-path]') as HTMLElement | null;
  if (fileEl) {
  const filePath = fileEl.getAttribute('data-file-path') || '';
@@ -414,6 +423,11 @@ export const ContextMenuHost: React.FC<ContextMenuHostProps> = ({
  </>
  )}
 
+ {menu.kind === 'link' && <>
+ {onRevealInExplorer && <button className="mg-ctx-item" onClick={() => closeAndRun(() => onOpenLink(menu.url, false))}>{t.linkInternal}</button>}
+ <button className="mg-ctx-item" onClick={() => closeAndRun(() => onOpenLink(menu.url, true))}>{t.linkExternal}</button>
+ <button className="mg-ctx-item" onClick={() => closeAndRun(() => navigator.clipboard.writeText(menu.url).catch(() => {}))}>{t.ctxCopyLink}</button>
+ </>}
  {menu.kind === 'file' && (
  <>
  <button type="button" className="mg-ctx-item" onClick={() => closeAndRun(() => onOpenFile(menu.filePath))}>

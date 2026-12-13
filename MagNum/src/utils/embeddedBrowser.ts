@@ -155,7 +155,6 @@ class EmbeddedBrowserManager {
         this.webview = null;
       }
     }
-    this.creating = null;
     await this.showIn(rect);
   }
 
@@ -169,10 +168,22 @@ class EmbeddedBrowserManager {
     return target;
   }
 
+  async openLink(url: string) {
+    // When the drawer is closed, let its next mount own webview creation.
+    if (!this.webview && !this.creating) {
+      this.activeUrl = url;
+      return;
+    }
+    await this.navigate(url);
+  }
+
   async navigate(input: string): Promise<void> {
     const url = this.buildUrl(input);
     if (!url) return;
     this.activeUrl = url;
+    window.dispatchEvent(new Event('magnum:browser-url'));
+    if (this.creating) await this.creating.catch(() => {});
+    if (url !== this.activeUrl) return;
 
     // ۱. هدایت بدون پرش و مستقیم از طریق بک‌اند (CDP)
     const port = await this.getPort();
@@ -197,22 +208,8 @@ class EmbeddedBrowserManager {
       this.webview = null;
     }
 
-    const win = getCurrentWindow();
-    const newWv = new Webview(win, 'magnum-embedded-browser', {
-      url: this.activeUrl,
-      x: Math.max(0, Math.round(this.currentRect.x)),
-      y: Math.max(0, Math.round(this.currentRect.y)),
-      width: Math.max(10, Math.round(this.currentRect.width)),
-      height: Math.max(10, Math.round(this.currentRect.height)),
-      focus: true
-    } as any);
-
-    await new Promise<void>((resolve, reject) => {
-      (newWv as any).once('tauri://created', () => resolve()).catch(reject);
-      (newWv as any).once('tauri://error', (e: any) => reject(e.payload)).catch(reject);
-    });
-
-    this.webview = newWv;
+    if (url !== this.activeUrl || this.resizeSuspended) return;
+    const newWv = await this.ensure();
     await invoke('place_embedded_browser', {
       x: Math.max(0, Math.round(this.currentRect.x)), y: Math.max(0, Math.round(this.currentRect.y)),
       width: Math.max(10, Math.round(this.currentRect.width)), height: Math.max(10, Math.round(this.currentRect.height))

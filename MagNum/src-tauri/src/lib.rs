@@ -402,6 +402,8 @@ pub fn run() {
             let cdp_port = std::env::var("MAGNUM_CDP_PORT").unwrap_or_else(|_| "9222".into());
             let backend_port = std::env::var("MAGNUM_BACKEND_PORT").unwrap_or_else(|_| "5454".into());
             let mut cmd = Command::new(&node_exe);
+            #[cfg(target_os = "linux")]
+            cmd.arg("--experimental-sqlite");
             cmd.arg("server.js")
                 .current_dir(&backend_dir)
                 .env("MAGNUM_DATA_DIR", &data_dir)

@@ -1,3 +1,4 @@
+import { WorkspaceEditor } from './workspaceEditor';
 import { DesktopQueue } from './desktopQueue';
 import type { AppSettings, QueuedPrompt } from '../types';
 import { playCompletionSound, applyAppearanceVars, loadAppSettings, saveAppSettings, savedPatterns, validPatterns, validateSettings } from '../utils/appSettings';
@@ -124,6 +125,7 @@ export function useMagNumSocket(onOpenRightTab: (tab: RightPanelTab) => void, la
   }, []);
 
   const [accountInfo, setAccountInfo] = useState<{ isLoggedIn: boolean; email?: string }>({ isLoggedIn: false });
+  const [editor] = useState(() => new WorkspaceEditor());
   const [activeWorkspace, setActiveWorkspace] = useState<string>('');
   const [fileTree, setFileTree] = useState<FileNode[]>([]);
   const [selectedFileName, setSelectedFileName] = useState('');
@@ -398,6 +400,10 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             desktopProtocol.current = true;
             activityProtocol.current = capabilities.runActivity;
             setInspectorCapabilities(capabilities);
+            if (!isAndroid) editor.connect(capabilities.workspaceEditor ? packet => {
+              if (socket?.readyState !== WebSocket.OPEN) throw Error('Disconnected');
+              socket.send(packet);
+            } : undefined);
             setInspectionRevision(value => value + 1);
             activeRun.current = run?.runId ?? null;
             queue.disconnect();
@@ -585,6 +591,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setAndroidWorkspaceStatus({ busy: Boolean(data.busy), picking: data.picking, message: data.message, wait: data.wait, retry: data.retry });
             break;
           case 'workspace_loaded':
+            if (!isAndroid) editor.workspace(data.path, data.workspaceId || '');
             if (isAndroid) {
               if (previewWorkspace.current?.generation !== data.workspaceGeneration) updatePreview(null);
               previewWorkspace.current = { path: data.path, generation: data.workspaceGeneration };
@@ -621,7 +628,16 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             });
             break;
           }
+          case 'file_changed':
+          case 'file_save_result':
+          case 'workspace_item_result':
+            if (!isAndroid) editor.receive(data);
+            break;
           case 'file_content':
+            if (data.requestId || editor.workspaceId) {
+              if (!isAndroid) editor.receive(data);
+              break;
+            }
             if (isAndroid) break;
             setSelectedFileName(data.filename);
             setSelectedFileContent(data.content);
@@ -966,6 +982,9 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             }
             break;
           case 'edits_reverted': {
+            if (isAndroid || data.workspaceId !== editor.workspaceId || data.sessionId !== currentSessionIdRef.current) break;
+            const failed = data.results?.find((r: any) => !r.success);
+            if (failed) setQueueNotice(failed.message);
             const okIds = (data.results || []).filter((r: any) => r.success).map((r: any) => Number(r.id));
             if (okIds.length) setRevertedEditIds(prev => Array.from(new Set([...prev, ...okIds])));
             break;
@@ -986,6 +1005,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
       };
       socket.onclose = () => {
         if (disposed) return;
+        editor.connect();
         setEngineConnected(false);
         for (const settle of inspectorReplies.current.values()) settle();
         setAccess({ status: 'disconnected', detail: '' });
@@ -1019,6 +1039,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     initializeAndConnect();
     return () => {
       disposed = true;
+      editor.connect();
       clearTimeout(reconnectTimer);
       if (isAndroid) {
         document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -1035,6 +1056,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
   }, []);
 
   const sendAction = useCallback((action: string, payload: Record<string, any> = {}) => {
+    if (isAndroid && ['save_file', 'create_workspace_item', 'rename_workspace_item', 'delete_workspace_item', 'revert_edits'].includes(action)) return;
     if (ws && ws.readyState === WebSocket.OPEN) {
       const target = ['approve_command', 'reject_command', 'approve_patch', 'reject_patch'].includes(action) ? { runId } : {};
       ws.send(JSON.stringify({ action, ...target, ...payload }));
@@ -1350,6 +1372,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     appSettings, updateAppSettings, ignoredPatterns, updateIgnoredPatterns,
     completedRun, queueNotice, canQueue, queuedPrompts, enqueuePrompt, stopRun, removeQueued: (id: string) => queue.remove(id),
     accountInfo,
+    editor: !isAndroid && engineConnected && inspectorCapabilities.workspaceEditor && editor.workspaceId ? editor : undefined,
     inspectorCapabilities, engineConnected, inspectionRevision, requestInspector, localActivity: localActivity.current,
     activeWorkspace,
     fileTree, fileTreeTruncated, androidPreview, openAndroidPreview, controlAndroidPreview,

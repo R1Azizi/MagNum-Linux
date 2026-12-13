@@ -475,9 +475,9 @@ export const MessageList: React.FC<MessageListProps> = ({
                                 <MarkdownRenderer content={m.text} />
                               </div>
                             </CollapsibleBlock>
-                            {info.kind === 'patch' && Array.isArray(m.edits) && m.edits.length > 0 && (
+                            {(info.kind === 'patch' || info.kind === 'create') && Array.isArray(m.edits) && m.edits.length > 0 && (
                               <div style={{ marginLeft: 17 }}>
-                                <EditSummaryRows edits={m.edits} details={editDetails} onRequestIds={onRequestEditsIds} label={t.edited} editsWord={t.editsWord} lang={lang} />
+                                <EditSummaryRows edits={m.edits} details={editDetails} onRequestIds={onRequestEditsIds} label={info.kind === 'create' ? t.toolCreate : t.edited} editsWord={t.editsWord} lang={lang} />
                               </div>
                             )}
                           </div>

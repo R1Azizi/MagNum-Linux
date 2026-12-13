@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { Language, translations } from '../../i18n/translations';
 import { useAnimatedMount } from '../../hooks/useAnimatedMount';
+import { Tooltip } from '../shared/Tooltip';
 
 interface FilterModalProps {
   isOpen: boolean;
@@ -88,15 +89,16 @@ export const FilterModal: React.FC<FilterModalProps> = ({
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>{t.filterTitle}</span>
+          <Tooltip content={t.closeEscTip} position="bottom">
           <button
             type="button"
             onClick={onClose}
             className="mg-icon-btn"
             style={{ color: 'var(--text-dim)', padding: 4 }}
-            title={t.closeEscTip}
           >
             <X size={14} />
           </button>
+          </Tooltip>
         </div>
 
         <div style={{ display: 'flex', gap: '6px' }}>
@@ -138,15 +140,16 @@ export const FilterModal: React.FC<FilterModalProps> = ({
               }}
             >
               <span>{p}</span>
+              <Tooltip content={t.removeBtn} position="top">
               <button
                 type="button"
                 onClick={() => handleRemove(p)}
                 className="mg-icon-btn"
                 style={{ color: 'var(--diff-del-text)', padding: 1 }}
-                title={t.removeBtn}
               >
                 <X size={11} />
               </button>
+              </Tooltip>
             </div>
           ))}
         </div>

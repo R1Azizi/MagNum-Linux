@@ -77,7 +77,6 @@ export const ProviderLogo: React.FC<ProviderLogoProps> = ({
         className={className}
         role="img"
         aria-label={title || `${provider} logo missing`}
-        title={title || `${provider}.svg را در ${PROVIDER_LOGO_DIR} قرار بده`}
         style={{
           width: size,
           height: size,
@@ -108,7 +107,6 @@ export const ProviderLogo: React.FC<ProviderLogoProps> = ({
         className={className}
         role="img"
         aria-label={title || provider}
-        title={title}
         style={{
           display: 'inline-block',
           width: size,
@@ -135,7 +133,6 @@ export const ProviderLogo: React.FC<ProviderLogoProps> = ({
       width={size}
       height={size}
       className={className}
-      title={title}
       alt={title || ''}
       aria-hidden={title ? undefined : true}
       draggable={false}

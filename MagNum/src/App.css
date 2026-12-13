@@ -457,3 +457,40 @@ body, html, #root {
 }
 .mg-queue-actions button:disabled { opacity: .5; cursor: default; }
 .mg-completion { color: var(--accent-green); text-align: center; font-size: 13px; }
+
+.workspace-editor, .file-body, .file-layout { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.workspace-editor, .file-body { flex-direction: column; font-size: 12px; }
+.workspace-editor { container-type: inline-size; }
+.workspace-editor button, .workspace-editor input:not([type=checkbox]) {
+  color: var(--text-main); background: var(--bg-card); border: 1px solid var(--border-subtle);
+  padding: 6px; border-radius: 6px; font-size: 12px; min-width: 0;
+}
+.workspace-editor button { cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+.workspace-editor button:disabled { opacity: .45; cursor: default; }
+.workspace-editor button:hover, .workspace-editor button[aria-current=true] { color: var(--accent-green); }
+.workspace-editor svg { width: 15px; height: 15px; }
+.file-tools, .file-tabs, .file-tabs > div { display: flex; align-items: center; gap: 4px; }
+.file-tools { padding: 6px; flex-wrap: wrap; }
+.file-tools input:not([type=checkbox]) { flex: 1; }
+.file-tabs { overflow-x: auto; flex-shrink: 0; white-space: nowrap; padding: 4px; }
+.file-body > textarea { flex: 1; resize: none; line-height: 1.6; tab-size: 2; background: var(--bg-code); color: var(--code-text); border: none; padding: 10px; }
+.file-body img { object-fit: contain; min-height: 0; }
+.file-list { flex: 0 0 30%; overflow: auto; padding: 4px; }
+.file-list > * { width: 100%; }
+.file-list button { text-align: left; overflow-wrap: anywhere; }
+.workspace-editor [role=alert] { padding: 6px; color: var(--diff-del-text); overflow-wrap: anywhere; }
+@container (max-width: 460px) {
+  .file-layout { flex-direction: column; }
+  .file-list { flex-basis: 24%; }
+}
+
+.mg-md-link {
+  color: var(--accent-green);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}

@@ -3,6 +3,7 @@ import { Search, Plus, Folder, FolderOpen, ChevronRight, HardDrive } from 'lucid
 import { Language, translations } from '../../i18n/translations';
 import { useAnimatedMount } from '../../hooks/useAnimatedMount';
 import { MotionCheckMark } from './MotionControls';
+import { Tooltip } from './Tooltip';
 
 interface RepoPickerMenuProps {
   open: boolean;
@@ -82,7 +83,7 @@ export const RepoPickerMenu: React.FC<RepoPickerMenuProps> = ({
           style={{ flex: 1, background: 'transparent', border: 'none', outline: 'none', color: 'var(--text-main)', fontSize: 12 }}
         />
       </div>
-      <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+      <div style={{ maxHeight: 320, overflowY: 'auto', overflowX: 'hidden' }}>
         <div style={label}>{t.recents}</div>
         <div className="dropdown-item" style={{ ...row, justifyContent: 'flex-start' }} onClick={() => { onScratch(); onClose(); }}>
           <Plus size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
@@ -94,7 +95,8 @@ export const RepoPickerMenu: React.FC<RepoPickerMenuProps> = ({
           )}
         </div>
         {list.map(p => (
-          <div key={p} className="dropdown-item" style={{ ...row, justifyContent: 'flex-start' }} onClick={() => { onSelect(p); onClose(); }} title={p}>
+          <Tooltip key={p} content={p} position="right">
+          <div className="dropdown-item" style={{ ...row, justifyContent: 'flex-start' }} onClick={() => { onSelect(p); onClose(); }}>
             <Folder size={14} color={p === activePath ? 'var(--accent-green)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
             <span dir="auto" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: p === activePath ? 'var(--accent-green)' : undefined, fontWeight: p === activePath ? 600 : undefined }}>
               {p.split(/[\\/]/).filter(Boolean).pop()}
@@ -105,6 +107,7 @@ export const RepoPickerMenu: React.FC<RepoPickerMenuProps> = ({
               </span>
             )}
           </div>
+          </Tooltip>
         ))}
         <div style={{ height: 1, background: 'var(--border-subtle)', margin: '5px 0' }} />
         <div className="dropdown-item" style={{ ...row, justifyContent: 'flex-start' }} onClick={() => { onOpenFolder(); onClose(); }}>
@@ -113,11 +116,13 @@ export const RepoPickerMenu: React.FC<RepoPickerMenuProps> = ({
           <ChevronRight size={13} color="var(--text-dim)" style={{ flexShrink: 0, transform: isFa ? 'rotate(180deg)' : 'none' }} />
         </div>
         {onBrowseInApp && (
-          <div className="dropdown-item" style={{ ...row, justifyContent: 'flex-start' }} onClick={() => { onBrowseInApp(); onClose(); }} title={t.browseInAppTitle}>
+          <Tooltip content={t.browseInAppTitle} position="right">
+          <div className="dropdown-item" style={{ ...row, justifyContent: 'flex-start' }} onClick={() => { onBrowseInApp(); onClose(); }}>
             <HardDrive size={14} color="var(--accent-green)" style={{ flexShrink: 0 }} />
             <span style={{ flex: 1 }}>{t.browseInApp}</span>
             <ChevronRight size={13} color="var(--text-dim)" style={{ flexShrink: 0, transform: isFa ? 'rotate(180deg)' : 'none' }} />
           </div>
+          </Tooltip>
         )}
       </div>
     </div>

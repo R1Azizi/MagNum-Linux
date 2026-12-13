@@ -3,6 +3,7 @@ import { GitBranch, Heart } from 'lucide-react';
 import { alertDialog } from '../modals/AppDialog';
 import { Language, translations } from '../../i18n/translations';
 import { useAnimatedMount } from '../../hooks/useAnimatedMount';
+import { Tooltip } from '../shared/Tooltip';
 
 interface TopMenuBarProps {
   activeWorkspace: string;
@@ -199,10 +200,10 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <Tooltip content={t.donateTitle} position="bottom">
         <button
           type="button"
           className="mg-donate-btn"
-          title={t.donateTitle}
           onClick={(e) => {
             e.stopPropagation();
             const url = 'https://nethersgames.com/donate';
@@ -225,6 +226,7 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = ({
           <Heart size={11} fill="#4ade80" color="#4ade80" />
           <span>{t.donate}</span>
         </button>
+        </Tooltip>
 
         {repoName && (
           <div key={repoName} className="mg-chip-in" style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-muted)' }}>
