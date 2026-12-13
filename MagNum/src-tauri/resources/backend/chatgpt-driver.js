@@ -557,37 +557,45 @@ class ChatGptDriver {
     }, { content: text, target }, { timeout: 500 }).catch(() => false);
   }
 
-  async _insertInlineText(input, fullText, target) {
+  async _insertInlineText(input, fullText, expected, target) {
     await input.focus();
     this.assertRoute(target);
-    // Keep the entire prompt in one edit so selection changes cannot redirect a later chunk.
     await this.page.keyboard.insertText(fullText);
     await this.page.waitForTimeout(250);
-    const snap = await this._getComposerState();
-    const minExpected = Math.max(1, Math.min(Math.floor(fullText.trim().length * 0.7), 50));
-    if (!snap || snap.valLen < minExpected) {
-      this.assertRoute(target);
-      await input.evaluate((el, { content, target }) => {
-        if (location.href !== target) return;
-        el.focus();
-        const isField = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT';
-        if (isField) {
-          const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
-            || Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-          if (setter) setter.call(el, content); else el.value = content;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        } else {
-          const range = document.createRange();
-          range.selectNodeContents(el);
-          const selection = window.getSelection();
-          selection.removeAllRanges();
-          selection.addRange(range);
-          document.execCommand('insertText', false, content);
-        }
-      }, { content: fullText, target }, { timeout: 500 }).catch(() => {});
-      await this.page.waitForTimeout(250);
-    }
+    const state = await this._getComposerState();
+    if (state && (normalizePrompt(state.val) === expected || state.addingPasted || state.pastedCount)) return;
+
+    this.assertRoute(target);
+    await input.evaluate((el, { content, target }) => {
+      if (location.href !== target) return;
+      el.focus();
+      const isField = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT';
+      if (isField) {
+        if (el.maxLength >= 0 && content.length > el.maxLength) return;
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set;
+        if (setter) setter.call(el, content); else el.value = content;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return;
+      }
+
+      // Chromium can emit multiple input events for one multiline keyboard insert.
+      // Replace the draft with escaped paragraph nodes in one rich-text edit.
+      const paragraphs = document.createElement('div');
+      for (const line of content.split(/\r\n?|\n/)) {
+        const paragraph = document.createElement('p');
+        if (line) paragraph.textContent = line;
+        else paragraph.append(document.createElement('br'));
+        paragraphs.append(paragraph);
+      }
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.execCommand('insertHTML', false, paragraphs.innerHTML);
+    }, { content: fullText, target }, { timeout: 500 }).catch(() => {});
+    await this.page.waitForTimeout(250);
   }
 
   async sendMessage(text, options = {}) {
@@ -651,7 +659,7 @@ class ChatGptDriver {
       }
       const inlineInput = await this.findInputElement();
       if (!inlineInput) throw new Error(this.t('notReady'));
-      await this._insertInlineText(inlineInput, full, target);
+      await this._insertInlineText(inlineInput, full, expected, target);
       const deadline = Date.now() + 3500;
       let state;
       while (Date.now() < deadline) {
@@ -666,7 +674,14 @@ class ChatGptDriver {
       if (!ready) {
         this.assertRoute(target);
         if (!state) throw new Error(this.t('notReady'));
-        throw this.sendFailure(normalizePrompt(state.val) === expected ? 'SEND_NOT_READY' : 'COMPOSER_MISMATCH');
+        const actual = normalizePrompt(state.val);
+        if (actual === expected) throw this.sendFailure('SEND_NOT_READY');
+        let commonPrefix = 0;
+        while (commonPrefix < Math.min(expected.length, actual.length) &&
+          expected[commonPrefix] === actual[commonPrefix]) commonPrefix++;
+        const error = this.sendFailure('COMPOSER_MISMATCH');
+        error.message += ` (expected ${expected.length}, composer ${actual.length}, matching prefix ${commonPrefix})`;
+        throw error;
       }
     }
 

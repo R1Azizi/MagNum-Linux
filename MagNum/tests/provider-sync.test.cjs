@@ -36,7 +36,7 @@ test('ChatGPT sends an ordered multiline first turn once through the active rich
       const editor = document.querySelector('#prompt-textarea');
       const button = document.querySelector('button');
       const turns = document.querySelector('#turns');
-      const result = window.result = { caretMoves: 0, clicks: 0, submissions: 0 };
+      const result = window.result = { caretMoves: 0, rewrites: 0, clicks: 0, submissions: 0 };
       let restoreSelection;
       editor.addEventListener('input', event => {
         button.disabled = !editor.innerText.trim();
@@ -48,14 +48,20 @@ test('ChatGPT sends an ordered multiline first turn once through the active rich
           if (!firstText || firstText.length < 5) return;
           window.getSelection().collapse(firstText, 5);
           result.caretMoves++;
+          if (window.rewriteKeyboardDraft && editor.lastElementChild) {
+            editor.prepend(editor.lastElementChild);
+            result.rewrites++;
+          }
         }, 0);
       });
       button.onclick = () => { result.clicks++; };
       document.querySelector('form').onsubmit = async event => {
         event.preventDefault();
         result.submissions++;
-        // Serialize the editable's line blocks, including empty lines with placeholder breaks.
-        result.text = Array.from(editor.childNodes, node => node.textContent).join('\\n');
+        // Read paragraph blocks through any editing wrappers Chromium leaves around them.
+        const lines = node => Array.from(node.childNodes).flatMap(child =>
+          child.querySelector?.('p, div') ? lines(child) : [child.textContent]);
+        result.text = lines(editor).join('\\n');
         const id = 'fixture-user';
         const response = await fetch('/backend-api/conversation', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -75,33 +81,35 @@ test('ChatGPT sends an ordered multiline first turn once through the active rich
     </script>`);
   const prompt = Array.from({ length: 100 }, (_, i) =>
     'Synthetic line ' + i + ': alphabetic sample for rich-text editing.'
-  ).join('\n') + '\n\nFinal synthetic line.';
+  ).join('\n') + '\n\nFinal synthetic line with <literal> & characters and a café.';
   assert.ok(prompt.length > 3000);
-  await page.goto(origin + '/');
-  const driver = new ChatGptDriver(page);
-  try {
-    await driver.sendMessage(prompt);
-  } catch (error) {
-    const state = await driver._getComposerState();
-    const counts = await page.evaluate(() => {
-      const { caretMoves, clicks, submissions } = window.result;
-      return { caretMoves, clicks, submissions };
+  for (const rewrite of [false, true]) {
+    const name = rewrite ? 'a rich-text rewrite leaves a full-length draft out of order' : 'the caret moves';
+    await t.test(name, async () => {
+      await page.goto(origin + '/');
+      await page.evaluate(rewrite => { window.rewriteKeyboardDraft = rewrite; }, rewrite);
+      const driver = new ChatGptDriver(page);
+      try {
+        await driver.sendMessage(prompt);
+      } catch (error) {
+        const state = await driver._getComposerState();
+        const counts = await page.evaluate(() => {
+          const { caretMoves, rewrites, clicks, submissions } = window.result;
+          return { caretMoves, rewrites, clicks, submissions };
+        });
+        const textMatches = state?.val.replace(/\s+/g, ' ').trim() === prompt.replace(/\s+/g, ' ').trim();
+        assert.fail(error.message + ' ' + JSON.stringify({ ...counts, sendReady: state?.sendReady, textMatches }));
+      }
+      const result = await page.evaluate(() => window.result);
+      assert.ok(result.caretMoves > 0);
+      assert.equal(result.rewrites > 0, rewrite);
+      assert.equal(result.clicks, 1);
+      assert.equal(result.submissions, 1);
+      assert.equal(await page.locator('[data-mobile-composer-prompt]').inputValue(), 'Secondary draft');
+      assert.ok(result.text === prompt, 'The submitted prompt must exactly match the multiline payload');
+      assert.equal(await driver.getChatUrl(), origin + '/c/fixture-rich-text');
     });
-    const textMatches = state?.val.replace(/\s+/g, ' ').trim() === prompt.replace(/\s+/g, ' ').trim();
-    assert.fail(error.message + ' ' + JSON.stringify({ ...counts, sendReady: state?.sendReady, textMatches }));
   }
-  const result = await page.evaluate(() => window.result);
-  assert.ok(result.caretMoves > 0);
-  assert.equal(result.clicks, 1);
-  assert.equal(result.submissions, 1);
-  assert.equal(await page.locator('[data-mobile-composer-prompt]').inputValue(), 'Secondary draft');
-  const firstDifference = Array.from(prompt).findIndex((char, index) => char !== result.text[index]);
-  assert.ok(result.text === prompt, 'The submitted prompt must exactly match the multiline payload ' +
-    JSON.stringify({ firstDifference, expectedLength: prompt.length, actualLength: result.text.length,
-      expectedLines: prompt.split('\n').length, actualLines: result.text.split('\n').length,
-      nonbreakingSpaces: result.text.split('\u00a0').length - 1
-    }));
-  assert.equal(await driver.getChatUrl(), origin + '/c/fixture-rich-text');
 });
 
 test('ChatGPT reports why Send was blocked without clicking', { skip }, async t => {
