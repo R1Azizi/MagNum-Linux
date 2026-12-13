@@ -592,16 +592,11 @@ class ChatGptDriver {
     }, { compSel: COMPOSER_SEL, content: text, target }).catch(() => false);
   }
 
-  async _insertChunkedText(input, fullText, target) {
-    const CHUNK = 3000;
-    await input.focus().catch(() => {});
-    for (let i = 0; i < fullText.length; i += CHUNK) {
-      this.assertRoute(target);
-      await this.page.keyboard.insertText(fullText.slice(i, i + CHUNK));
-      if (i + CHUNK < fullText.length) {
-        await this.page.waitForTimeout(Math.floor(Math.random() * 35) + 20);
-      }
-    }
+  async _insertInlineText(input, fullText, target) {
+    await input.focus();
+    this.assertRoute(target);
+    // Keep the entire prompt in one edit so selection changes cannot redirect a later chunk.
+    await this.page.keyboard.insertText(fullText);
     await this.page.waitForTimeout(250);
     const snap = await this._getComposerState();
     const minExpected = Math.max(1, Math.min(Math.floor(fullText.trim().length * 0.7), 50));
@@ -625,12 +620,12 @@ class ChatGptDriver {
           el.dispatchEvent(new Event('input', { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
         } else {
-          try { document.execCommand('selectAll', false, null); document.execCommand('delete', false, null); } catch {}
-          const lines = content.split('\n');
-          for (let i = 0; i < lines.length; i++) {
-            if (i > 0) document.execCommand('insertParagraph', false, null);
-            if (lines[i].length) document.execCommand('insertText', false, lines[i]);
-          }
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          document.execCommand('insertText', false, content);
         }
       }, { sel: COMPOSER_SEL, content: fullText, target }).catch(() => {});
       await this.page.waitForTimeout(250);
@@ -698,7 +693,7 @@ class ChatGptDriver {
       }
       const inlineInput = await this.findInputElement();
       if (!inlineInput) throw new Error(this.t('notReady'));
-      await this._insertChunkedText(inlineInput, full, target);
+      await this._insertInlineText(inlineInput, full, target);
       const deadline = Date.now() + 3500;
       while (Date.now() < deadline) {
         this.assertRoute(target);

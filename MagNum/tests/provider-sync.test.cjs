@@ -20,6 +20,86 @@ async function fixture(t, origin, markup) {
   return page;
 }
 
+test('ChatGPT sends an ordered multiline first turn once when the rich-text caret moves', { skip }, async t => {
+  const origin = 'https://chatgpt.com';
+  const page = await fixture(t, origin, `
+    <div id="turns"></div>
+    <form data-chatgpt-composer>
+      <div id="prompt-textarea" class="ProseMirror" data-composer-markdown contenteditable="true"
+        style="white-space: pre-wrap; min-height: 2em">Draft to clear</div>
+      <button type="submit" aria-label="Send" disabled>Send</button>
+    </form>
+    <script>
+      const editor = document.querySelector('#prompt-textarea');
+      const button = document.querySelector('button');
+      const turns = document.querySelector('#turns');
+      const result = window.result = { caretMoves: 0, clicks: 0, submissions: 0 };
+      let restoreSelection;
+      editor.addEventListener('input', event => {
+        button.disabled = !editor.innerText.trim();
+        if (event.inputType !== 'insertText') return;
+        // A rich-text update can restore a selection inside the existing text.
+        clearTimeout(restoreSelection);
+        restoreSelection = setTimeout(() => {
+          const firstText = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT).nextNode();
+          if (!firstText || firstText.length < 5) return;
+          window.getSelection().collapse(firstText, 5);
+          result.caretMoves++;
+        }, 0);
+      });
+      button.onclick = () => { result.clicks++; };
+      document.querySelector('form').onsubmit = async event => {
+        event.preventDefault();
+        result.submissions++;
+        // Serialize the editable's line blocks, including empty lines with placeholder breaks.
+        result.text = Array.from(editor.childNodes, node => node.textContent).join('\\n');
+        const id = 'fixture-user';
+        const response = await fetch('/backend-api/conversation', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'next', messages: [{
+            id, author: { role: 'user' }, content: { parts: [result.text] }
+          }] })
+        });
+        if (!response.ok) return;
+        editor.replaceChildren();
+        history.pushState(null, '', '/c/fixture-rich-text');
+        const user = document.createElement('div');
+        user.dataset.messageAuthorRole = 'user';
+        user.dataset.messageId = id;
+        user.textContent = result.text;
+        turns.append(user);
+      };
+    </script>`);
+  const prompt = Array.from({ length: 100 }, (_, i) =>
+    'Synthetic line ' + i + ': alphabetic sample for rich-text editing.'
+  ).join('\n') + '\n\nFinal synthetic line.';
+  assert.ok(prompt.length > 3000);
+  await page.goto(origin + '/');
+  const driver = new ChatGptDriver(page);
+  try {
+    await driver.sendMessage(prompt);
+  } catch (error) {
+    const state = await driver._getComposerState();
+    const counts = await page.evaluate(() => {
+      const { caretMoves, clicks, submissions } = window.result;
+      return { caretMoves, clicks, submissions };
+    });
+    const textMatches = state?.val.replace(/\s+/g, ' ').trim() === prompt.replace(/\s+/g, ' ').trim();
+    assert.fail(error.message + ' ' + JSON.stringify({ ...counts, sendReady: state?.sendReady, textMatches }));
+  }
+  const result = await page.evaluate(() => window.result);
+  assert.ok(result.caretMoves > 0);
+  assert.equal(result.clicks, 1);
+  assert.equal(result.submissions, 1);
+  const firstDifference = Array.from(prompt).findIndex((char, index) => char !== result.text[index]);
+  assert.ok(result.text === prompt, 'The submitted prompt must exactly match the multiline payload ' +
+    JSON.stringify({ firstDifference, expectedLength: prompt.length, actualLength: result.text.length,
+      expectedLines: prompt.split('\n').length, actualLines: result.text.split('\n').length,
+      nonbreakingSpaces: result.text.split('\u00a0').length - 1
+    }));
+  assert.equal(await driver.getChatUrl(), origin + '/c/fixture-rich-text');
+});
+
 test('ChatGPT recovers a stalled pasted-text card and submits its real attachment once', { skip }, async t => {
   const origin = 'https://chatgpt.com';
   const page = await fixture(t, origin, `
