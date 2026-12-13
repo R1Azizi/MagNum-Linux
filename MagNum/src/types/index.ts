@@ -246,6 +246,9 @@ export type GitResult =
 
 /** Supported subset of the upstream v1 preferences. */
 export interface AppSettings {
+  newMessageBehavior: 'queue' | 'interrupt';
+  completionSound: boolean;
+  systemNotifications: boolean;
   showTips: boolean;
   startupRestore: 'default' | 'clean';
   toolDensity: 'compact' | 'detailed';
@@ -256,4 +259,17 @@ export interface AppSettings {
   codeFontSize: number;
   submitWithCtrlEnter: boolean;
   readAccess: 'workspace';
+}
+
+export interface QueuedPrompt extends RunDescriptor {
+  id: string;
+  navigationId: number;
+  workspacePath: string;
+  text: string;
+  attachments: Attachment[];
+  skillId: string | null;
+  autoApplyPatch: boolean;
+  autoApproveCommand: boolean;
+  ignoredPatterns: string[];
+  interruptId?: string;
 }

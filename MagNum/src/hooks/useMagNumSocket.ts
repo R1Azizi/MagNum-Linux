@@ -1,5 +1,6 @@
-import type { AppSettings } from '../types';
-import { applyAppearanceVars, loadAppSettings, saveAppSettings, savedPatterns, validPatterns, validateSettings } from '../utils/appSettings';
+import { DesktopQueue } from './desktopQueue';
+import type { AppSettings, QueuedPrompt } from '../types';
+import { playCompletionSound, applyAppearanceVars, loadAppSettings, saveAppSettings, savedPatterns, validPatterns, validateSettings } from '../utils/appSettings';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type {
@@ -10,7 +11,7 @@ import type { AndroidTool } from './androidAgent';
 import { LocalRunActivity } from './localRunActivity';
 import type { Cursor } from './androidChatHistory';
 import { translations, type Language } from '../i18n/translations';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window';
 import { embeddedBrowser } from '../utils/embeddedBrowser';
 import { isAndroid } from '../utils/platform';
 import { getAndroidProviderTransport, type ChatTransport } from './androidProviderTransport';
@@ -32,6 +33,11 @@ const accessLabels = {
   sign_in: 'signInAccess',
   temporary: 'temporaryAccess'
 } as const;
+function promptId() {
+  // Desktop webviews may lack the secure-context-only UUID API.
+  return crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+}
+
 function readDefaultProvider(): ProviderId {
   if (isAndroid) return 'deepseek';
   const saved = localStorage.getItem('magnum_default_provider') as ProviderId | null;
@@ -148,6 +154,15 @@ const lastErrorRef = useRef<{ text: string; ts: number }>({ text: '', ts: 0 });
   const [inspectionRevision, setInspectionRevision] = useState(0);
   const inspectorSequence = useRef(0);
   const inspectorReplies = useRef(new Map<string, (data?: any) => void>());
+  const [queuedPrompts, setQueuedPrompts] = useState<QueuedPrompt[]>([]);
+  const [queue] = useState(() => new DesktopQueue(setQueuedPrompts));
+  const [queueNotice, setQueueNotice] = useState('');
+  const [completedRun, setCompletedRun] = useState('');
+  useEffect(() => {
+    if (!completedRun) return;
+    const timer = setTimeout(() => setCompletedRun(''), 4000);
+    return () => clearTimeout(timer);
+  }, [completedRun]);
   const activeRun = useRef<string | null>(null);
   const activeCommand = useRef<string | null>(null);
   const pendingRequest = useRef<string | null>(null);
@@ -385,6 +400,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             setInspectorCapabilities(capabilities);
             setInspectionRevision(value => value + 1);
             activeRun.current = run?.runId ?? null;
+            queue.disconnect();
+            if (run) queue.start(run);
             activeCommand.current = commandId;
             setRunId(activeRun.current);
             setIsRunning(Boolean(run));
@@ -406,14 +423,25 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
               ++navigationId.current;
               applyRunSession(run, run.session);
             }
+            queue.start(run);
+            setQueueNotice('');
             activeRun.current = run.runId;
             setRunId(run.runId);
             setIsRunning(true);
             setAccess({ status: 'ready', detail: '' });
             break;
           }
+          case 'queue_rejected':
+            if (data.requestId && data.requestId === pendingRequest.current) {
+              queue.clear();
+              pendingRequest.current = null;
+              removeOptimisticPrompt(data.requestId);
+              setQueueNotice(copy.queueRejected);
+            }
+            break;
           case 'run_busy':
           case 'runtime_busy':
+            if (data.requestId === pendingRequest.current) queue.clear();
             if (data.requestId && data.requestId === pendingRequest.current) {
               pendingRequest.current = null;
               removeOptimisticPrompt(data.requestId);
@@ -450,10 +478,12 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
                 : data.sessions || []);
             } else setSessions(data.sessions || []);
             if (data.runId && data.currentSessionId) {
+              if (!isAndroid && !queue.adopt(data, data.currentSessionId)) break;
               setCurrentSessionId(data.currentSessionId);
               currentSessionIdRef.current = data.currentSessionId;
               localStorage.setItem('magnum_last_chat_' + data.provider, data.currentSessionId);
             } else if (data.deletedSessionId && data.deletedSessionId === currentSessionIdRef.current) {
+              queue.clear();
               localActivity.current?.remove(data.deletedSessionId);
               currentSessionIdRef.current = null;
               setCurrentSessionId(null);
@@ -482,6 +512,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             needsRestore = false;
             break;
           case 'chat_reset':
+            queue.clear();
             currentSessionIdRef.current = null;
             if (data.provider) localStorage.removeItem('magnum_last_chat_' + data.provider);
             // The desktop engine sends reset before the provider is ready.
@@ -508,12 +539,19 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
               setAccess({ status: data.status, detail: data.detail || '' });
             break;
           case 'session_access':
+            if (!isAndroid && data.provider && data.provider !== selectedRef.current) break;
+            if (!isAndroid && data.requestId && queue.owner?.requestId && queue.owner.requestId !== data.requestId) break;
             if (data.runId && data.sessionId !== currentSessionIdRef.current) break;
+            if (!isAndroid && data.sessionId && currentSessionIdRef.current && data.sessionId !== currentSessionIdRef.current) break;
             setAccess({ status: data.status, detail: data.detail || '' });
             if (data.status === 'ready' && data.sessionId) localStorage.setItem('magnum_last_chat_' + data.provider, data.sessionId);
-            removeOptimisticPrompt(data.requestId);
+            if (data.status !== 'ready') {
+              queue.fail();
+              if (isAndroid || (data.promptSent !== true && data.requestId && data.requestId === pendingRequest.current)) removeOptimisticPrompt(data.requestId);
+            }
             break;
           case 'session_loaded':
+            queue.clear();
             if (isAndroid) {
               setStreamingState(null);
               androidOlder.current = data.next;
@@ -554,6 +592,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
               setAndroidFolderName(data.name || '');
               if (!activeCommand.current) setTermCwd(data.name || '');
             }
+            if (queue.items.some(item => item.workspacePath !== data.path)) queue.clear();
             setActiveWorkspace(data.path);
             setFileTree(data.tree || []);
             break;
@@ -712,12 +751,26 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
           case 'task_stopped':
             if (isAndroid) break; // Reconcile completion and release together from Android state.
             if (desktopProtocol.current && !data.runId) break;
+            if (queue.owner?.requestId && queue.owner.requestId !== data.requestId) break;
+            if (queue.finish(data)) {
+              const preferences = loadAppSettings();
+              if (preferences.completionSound) playCompletionSound();
+              if (preferences.systemNotifications) {
+                setCompletedRun(data.runId);
+                if (isTauri() && /Linux/i.test(navigator.userAgent) && (document.hidden || !document.hasFocus())) {
+                  // Native notifications must never hold up lease release.
+                  void Promise.resolve().then(() => getCurrentWindow().requestUserAttention(UserAttentionType.Informational)).catch(() => {});
+                }
+              }
+            }
             activeRun.current = null;
-            if (pendingRequest.current === data.requestId) pendingRequest.current = null;
+            if (pendingRequest.current === data.requestId) {
+              if (data.promptSent === false) removeOptimisticPrompt(data.requestId);
+              pendingRequest.current = null;
+            }
             if (pendingFilters.current) {
               socket?.send(JSON.stringify({ action: 'update_ignored_list', ignored: pendingFilters.current }));
             }
-            if (data.promptSent === false) removeOptimisticPrompt(data.requestId);
             setRunId(null);
             setPendingCommand(null);
             setPendingPatches([]);
@@ -728,6 +781,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             if (data.runId) setVerificationMessage(null);
             break;
           case 'error': {
+            if (!isAndroid && data.runId) queue.fail();
             if (isAndroid && data.runId && data.sessionId !== currentSessionIdRef.current) break;
             const errText = String(data.message || '');
             const now = Date.now();
@@ -841,6 +895,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
             else { setProvidersStatus({ deepseek: 'connecting', gemini: 'disconnected', chatgpt: 'disconnected', zai: 'disconnected' }); setConnectionStatus('connecting'); }
             break;
           case 'providers_status':
+            if (queue.items.some(item => data[item.provider] === 'disconnected')) queue.clear();
              setProvidersStatus({
                deepseek: data.deepseek || 'disconnected',
                gemini: data.gemini || 'disconnected',
@@ -934,7 +989,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
         setEngineConnected(false);
         for (const settle of inspectorReplies.current.values()) settle();
         setAccess({ status: 'disconnected', detail: '' });
-        removeOptimisticPrompt(pendingRequest.current);
+        queue.disconnect();
         activeCommand.current = activeRun.current = pendingRequest.current = null;
         if (!activityProtocol.current && localActivity.current?.end('interrupted', 'Engine disconnected')) {
           setInspectionRevision(value => value + 1);
@@ -1043,8 +1098,10 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     sendAction('open_workspace', { path });
   }, [sendAction]);
 
-  const navigate = useCallback((provider: ProviderId, id: string | null) => {
+  const navigate = useCallback((provider: ProviderId, id: string | null, retry = false) => {
     if ((isAndroid ? provider !== 'deepseek' : activeRun.current || pendingRequest.current) || ws?.readyState !== WebSocket.OPEN) return;
+    queue.clear();
+    setQueueNotice('');
     const session = sessions.find(item => item.id === id);
     setSelectedProvider(provider);
     selectedRef.current = provider;
@@ -1057,7 +1114,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     setStreamingState(null);
     const sequence = ++navigationId.current;
     sendAction(id ? 'load_session' : 'new_chat', { provider, sessionId: id, navigationId: sequence });
-    if (!isAndroid && session?.workspacePath && session.workspacePath !== activeWorkspace) sendAction('open_workspace', { path: session.workspacePath, navigationId: sequence });
+    if (!retry && !isAndroid && session?.workspacePath && session.workspacePath !== activeWorkspace) sendAction('open_workspace', { path: session.workspacePath, navigationId: sequence });
   }, [ws, sessions, sendAction, activeWorkspace]);
 
   const loadSession = (id: string) => navigate(sessions.find(s => s.id === id)?.provider || 'deepseek', id);
@@ -1072,7 +1129,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
   };
   const reconnect = () => {
     if (isAndroid && activeRun.current) sendAction('get_android_execution_state');
-    else navigate(selectedProvider, currentSessionId);
+    else navigate(selectedProvider, currentSessionId, true);
   };
   const accessStatus = access.status === 'ready' && currentSessionId && desktopProtocol.current
     && providersStatus[selectedProvider] === 'disconnected' ? 'disconnected' : access.status;
@@ -1154,7 +1211,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     ignoredPatterns: string[],
     attachments: Attachment[] = [],
     skillId: string | null = null,
-    autoApproveCommand: boolean = false
+    autoApproveCommand: boolean = false,
+    followUp?: QueuedPrompt
   ) => {
     if ((!promptText.trim() && attachments.length === 0) || sendBlocked || isRunning || activeRun.current || pendingRequest.current) return;
     const isFa = langRef.current === 'fa';
@@ -1187,7 +1245,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
       setAgentStatus(isFa ? 'ارتباط قطع شد — در حال اتصال مجدد...' : 'Engine disconnected — reconnecting...');
       return;
     }
-    const userMsgId = isAndroid ? crypto.randomUUID() : Math.random().toString(36).substring(2, 9);
+    const userMsgId = followUp?.id ?? promptId();
     setMessages(prev => [...prev, {
       id: userMsgId,
       role: 'user',
@@ -1205,6 +1263,8 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
     }
     setAgentStatus(isAndroid ? copy.sendingToDeepSeek : copy.preparingRequest);
     sendAction('send_prompt', {
+      ...(followUp && { afterRunId: followUp.runId, accountKey: followUp.accountKey,
+        workspacePath: followUp.workspacePath, interruptId: followUp.interruptId }),
       sessionId: currentSessionIdRef.current,
       requestId: userMsgId,
       prompt: promptText,
@@ -1221,6 +1281,39 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
       skill: skillId || undefined
     });
   }, [sendBlocked, isRunning, isDeepThink, selectedProvider, activeWorkspace, sendAction, ws, copy]);
+
+  const canQueue = !isAndroid && desktopProtocol.current && isRunning && queue.available && !sendBlocked;
+  const enqueuePrompt = (text: string, attachments: Attachment[], skillId: string | null,
+    autoApplyPatch: boolean, autoApproveCommand: boolean, interrupt: boolean) => {
+    const owner = queue.owner;
+    if (!canQueue || !owner || owner.runId !== activeRun.current || owner.provider !== selectedRef.current ||
+        owner.sessionId !== currentSessionIdRef.current || text.length > getModelCharLimit(owner.provider)) return false;
+    const id = promptId();
+    const accepted = queue.add({ ...owner, id, navigationId: navigationId.current, workspacePath: activeWorkspace,
+      text, attachments: attachments.map(file => ({ ...file })), skillId, autoApplyPatch, autoApproveCommand,
+      ignoredPatterns: [...ignoredPatterns], interruptId: interrupt ? id : undefined });
+    if (accepted && interrupt) sendAction('stop_task', { runId: owner.runId, interruptId: id });
+    return accepted;
+  };
+
+  const stopRun = () => {
+    if (!runId || activeRun.current !== runId) return;
+    queue.stop();
+    sendAction('stop_task', { runId });
+  };
+
+  useEffect(() => {
+    if (isAndroid || isRunning || activeRun.current || pendingRequest.current) return;
+    const next = queue.take({ sessionId: currentSessionIdRef.current, provider: selectedRef.current,
+      workspacePath: activeWorkspace, navigationId: navigationId.current });
+    if (!next) return;
+    if (sendBlocked || ws?.readyState !== WebSocket.OPEN) {
+      queue.clear();
+      return;
+    }
+    sendPrompt(next.text, next.autoApplyPatch, [], next.ignoredPatterns, next.attachments,
+      next.skillId, next.autoApproveCommand, next);
+  }, [isRunning, queue, queuedPrompts, activeWorkspace, sendBlocked, ws, sendPrompt]);
 
   const loadOlderMessages = useCallback(() => {
     if (!currentSessionId || isLoadingOlder || !hasMoreMessages) return;
@@ -1255,6 +1348,7 @@ const currentSessionIdRef = useRef<string | null>(currentSessionId);
 
   return {
     appSettings, updateAppSettings, ignoredPatterns, updateIgnoredPatterns,
+    completedRun, queueNotice, canQueue, queuedPrompts, enqueuePrompt, stopRun, removeQueued: (id: string) => queue.remove(id),
     accountInfo,
     inspectorCapabilities, engineConnected, inspectionRevision, requestInspector, localActivity: localActivity.current,
     activeWorkspace,

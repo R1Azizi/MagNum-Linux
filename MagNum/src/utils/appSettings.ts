@@ -2,6 +2,7 @@ import type { AppSettings } from '../types';
 
 const SETTINGS_KEY = 'magnum_app_settings_v1';
 export const DEFAULT_APP_SETTINGS: AppSettings = {
+  newMessageBehavior: 'queue', systemNotifications: true, completionSound: true,
   showTips: true, startupRestore: 'default', toolDensity: 'compact',
   chatWidth: 'default', codeWordWrap: false, reduceTransparency: false,
   uiZoom: 100, codeFontSize: 12, submitWithCtrlEnter: false, readAccess: 'workspace'
@@ -15,6 +16,9 @@ function bounded(value: unknown, min: number, max: number, fallback: number) {
 export function validateSettings(value: unknown): AppSettings {
   const s = (value && typeof value === 'object' ? value : {}) as Partial<AppSettings>;
   return {
+    newMessageBehavior: s.newMessageBehavior === 'interrupt' ? 'interrupt' : 'queue',
+    systemNotifications: s.systemNotifications !== false,
+    completionSound: s.completionSound !== false,
     showTips: s.showTips !== false,
     startupRestore: s.startupRestore === 'clean' ? 'clean' : 'default',
     toolDensity: s.toolDensity === 'detailed' ? 'detailed' : 'compact',
@@ -58,4 +62,28 @@ export function applyAppearanceVars(s: AppSettings): void {
   root.style.zoom = `${s.uiZoom}%`;
   if (s.reduceTransparency) root.setAttribute('data-reduce-transparency', 'true');
   else root.removeAttribute('data-reduce-transparency');
+}
+
+export function playCompletionSound(): void {
+  try {
+    const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const notes = [523.25, 659.25];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const start = ctx.currentTime + i * 0.11;
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(0.07, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.24);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 700);
+  } catch {}
 }

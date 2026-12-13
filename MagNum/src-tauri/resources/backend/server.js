@@ -222,6 +222,9 @@ let pendingCommand = null;
 // The runtime parks other providers and shares one session/workspace. Keep
 // this global lease even when the provider/profile identities differ.
 let activeRun = null;
+// A queued follow-up can consume only the immediately preceding release.
+// Navigation, account and workspace operations invalidate it across windows.
+let releasedRun = null;
 
 function describeRun(run) {
   return { runId: run.id, provider: run.provider, accountKey: run.accountKey, sessionId: run.sessionId };
@@ -1650,18 +1653,26 @@ async function prepareProviderPage(provider, target) {
   return acquireProviderPage(provider, target);
 }
 
+// Wait only for a loading composer. Never promote a replaced page or
+// turn a login, verification challenge or access failure into a retry.
+async function waitForProviderSettle(provider, page) {
+  const deadline = Date.now() + 6000;
+  while (page && page === providerPage(provider) && !page.isClosed() && !shuttingDown) {
+    const diag = await diagnoses[provider](page);
+    if (page !== providerPage(provider) || page.isClosed() || shuttingDown) break;
+    if (!['loading', 'no_input'].includes(diag.status) || Date.now() >= deadline) return diag;
+    await delay(350);
+  }
+  return { ok: false, status: 'closed' };
+}
+
 async function ensureProviderConnected(provider) {
-  await prepareProviderPage(provider);
+  const page = await prepareProviderPage(provider);
   if (providerConnected(provider)) return { ok: true };
 
   if (provider === 'zai') {
-    const page = activeZaiPage;
-    const deadline = Date.now() + 5000;
-    let diag = await diagnoseZaiSession(page);
-    while (page === activeZaiPage && ['loading', 'no_input'].includes(diag.status) && Date.now() < deadline) {
-      await delay(350);
-      diag = await diagnoseZaiSession(page);
-    }
+    const diag = await waitForProviderSettle(provider, page);
+    if (diag.status === 'closed') return diag;
     if (diag.ok && page === activeZaiPage) {
       markConnected('zai');
       await flushStaging('zai').catch(() => {});
@@ -1674,10 +1685,11 @@ async function ensureProviderConnected(provider) {
   }
 
   if (provider === 'chatgpt') {
-    const diag = await diagnoseChatGptSession(activeChatGptPage);
+    const diag = await waitForProviderSettle(provider, page);
+    if (diag.status === 'closed') return diag;
     if (diag.ok) {
       // Clear any leftover draft on a fresh chat page.
-      if (!/chatgpt\.com\/c\//.test(activeChatGptPage.url())) {
+      if (isNewPage('chatgpt', activeChatGptPage.url())) {
         await new ChatGptDriver(activeChatGptPage).clearComposer().catch(() => {});
       }
       chatgptStatus = 'connected'; activeProvider = 'chatgpt'; broadcastProviders();
@@ -1697,7 +1709,8 @@ async function ensureProviderConnected(provider) {
   }
 
   if (provider === 'gemini') {
-    const diag = await diagnoseGeminiSession(activeGeminiPage);
+    const diag = await waitForProviderSettle(provider, page);
+    if (diag.status === 'closed') return diag;
     if (diag.ok) { geminiStatus = 'connected'; activeProvider = 'gemini'; broadcastProviders(); await flushStaging('gemini').catch(() => {}); return { ok: true }; }
     geminiStatus = 'connecting'; activeProvider = 'gemini'; broadcastProviders();
     toggleBrowserVisibility(5, path.basename(GEMINI_PROFILE_DIR));
@@ -1720,7 +1733,6 @@ async function ensureProviderConnected(provider) {
     return { ok: false, status: diag.status, message: diag.message };
   }
 
-  const page = activePage;
   const deadline = Date.now() + 5000;
   let diag = await diagnoseSession(page);
   while (page === activePage && ['loading', 'no_input'].includes(diag.status) && Date.now() < deadline) {
@@ -2129,6 +2141,7 @@ async function executePrompt(data, run) {
   let conversationUrl = conversationPath(provider, saved?.deepseekUrl) ? saved.deepseekUrl : null;
   const isFirstMessage = !conversationUrl;
   const accessFailure = (status, detail, requestId) => {
+    run.accessFailed = true;
     emit({ event: 'session_access', sessionId: currentSessionId, status, detail, requestId });
   };
   runStep(run, 'Checking provider access');
@@ -2574,6 +2587,9 @@ wss.on('connection', (ws) => {
     if (navigating) requestedNavigationId = data.navigationId;
     const generation = navigating ? ++navigationGeneration : navigationGeneration;
     if (runtimeChanges.has(data.action)) {
+      if (navigating || /^(switch_provider_account|login|confirm_login|connect_.*|open_.*browser|logout.*|delete_session|choose_folder|open_workspace|set_workspace|start_scratch)$/.test(data.action)) {
+        releasedRun = null;
+      }
       const preceding = [...runtimeWork];
       change = new Promise(resolve => { finishChange = resolve; });
       runtimeWork.add(change);
@@ -2793,6 +2809,15 @@ wss.on('connection', (ws) => {
         return;
       }
       const provider = normalizeProvider(data.provider);
+      if (data.afterRunId !== undefined && (!releasedRun || releasedRun.runId !== data.afterRunId ||
+          releasedRun.provider !== provider || releasedRun.accountKey !== data.accountKey ||
+          releasedRun.sessionId !== data.sessionId || currentSessionId !== data.sessionId ||
+          releasedRun.workspace !== currentTools || currentTools?.workspaceDir !== data.workspacePath ||
+          releasedRun.interruptId !== data.interruptId)) {
+        ws.send(JSON.stringify({ event: 'queue_rejected', requestId: data.requestId }));
+        return;
+      }
+      releasedRun = null;
       const controller = new AbortController();
       const run = {
         id: crypto.randomUUID(), provider, sessionId: currentSessionId,
@@ -2835,6 +2860,7 @@ wss.on('connection', (ws) => {
         pendingPatch = null;
         pendingCommand = null;
         const stopUnconfirmed = run.provider === 'zai' && stopConfirmed === false;
+        if (stopConfirmed === false || shuttingDown) run.interruptId = undefined;
         const stopMessage = shuttingDown ? 'Engine closed during the run.'
           : tS(stopUnconfirmed ? 'zaiStopUnconfirmed' : 'taskStopped');
         const final = run.signal.aborted ? { event: 'task_stopped', message: stopMessage } : run.finalEvent;
@@ -2852,7 +2878,11 @@ wss.on('connection', (ws) => {
           broadcast({ ...describeRun(run), event: 'error', requestId: data.requestId, message: stopMessage });
         }
         activeRun = null;
-        broadcast({ ...describeRun(run), ...final, requestId: data.requestId, promptSent: run.promptSent });
+        const completed = outcome === 'completed' && run.sessionId && run.promptSent;
+        if (!shuttingDown && !run.accessFailed && (completed || (outcome === 'stopped' && run.interruptId))) {
+          releasedRun = { ...describeRun(run), workspace: currentTools, interruptId: run.interruptId };
+        }
+        broadcast({ ...describeRun(run), ...final, outcome, accessFailed: run.accessFailed, interruptId: run.interruptId, requestId: data.requestId, promptSent: run.promptSent });
       }
       return;
     }
@@ -2869,6 +2899,7 @@ wss.on('connection', (ws) => {
     if (data.action === 'stop_task') {
       if (activeRun && activeRun.id === data.runId && !activeRun.signal.aborted) {
         const run = activeRun;
+        if (typeof data.interruptId === 'string' && data.interruptId) run.interruptId = data.interruptId;
         run.controller.abort();
         run.stopCleanup = Promise.resolve().then(() => run.agent?.stop());
         runStep(run, 'Stopping run');

@@ -666,6 +666,8 @@ class ChatGptDriver {
     const full = String(text);
     const expected = normalizePrompt(full);
     this.assertRoute(target);
+    await input.focus();
+    this.assertRoute(target);
     let pasted = false;
     if (!isNewPage('chatgpt', target) && (full.length > 60 || /[\r\n]/.test(full))) {
       if (await this._dispatchSyntheticPaste(full, target)) {

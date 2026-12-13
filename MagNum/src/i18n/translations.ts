@@ -7,6 +7,15 @@ export const RLM = '\u200F';
 
 export const translations = {
   en: {
+    queueLabel: 'Queue',
+    interruptLabel: 'Interrupt and send',
+    newMessageBehavior: 'Enter during a run',
+    systemNotificationsSetting: 'Completion notifications',
+    completionSoundSetting: 'Completion sound',
+    notifDoneTitle: 'Task completed',
+    queueRejected: 'The chat changed. The queued message was not sent.',
+    nextPrompt: 'Type your next message…',
+    waitingForStop: 'Waiting for cleanup…',
     showTipsSetting: 'Show tips and shortcuts',
     startupRestoreSetting: 'Restore the last workspace at startup',
     submitWithCtrlEnterSetting: 'Send with Ctrl or ⌘ + Enter',
@@ -382,6 +391,15 @@ export const translations = {
   },
 
   fa: {
+    queueLabel: 'صف',
+    interruptLabel: 'توقف و ارسال',
+    newMessageBehavior: 'کلید Enter هنگام اجرا',
+    systemNotificationsSetting: 'اعلان پایان کار',
+    completionSoundSetting: 'صدای پایان کار',
+    notifDoneTitle: 'کار به پایان رسید',
+    queueRejected: 'گفتگو تغییر کرد. پیام صف ارسال نشد.',
+    nextPrompt: 'پیام بعدی را بنویسید…',
+    waitingForStop: 'در انتظار پایان توقف…',
     showTipsSetting: 'نمایش نکات و میانبرها',
     startupRestoreSetting: 'بازیابی آخرین پروژه هنگام شروع',
     submitWithCtrlEnterSetting: 'ارسال با Ctrl یا ⌘ و Enter',

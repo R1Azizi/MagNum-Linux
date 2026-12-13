@@ -1,7 +1,7 @@
 import { isAndroid } from '../../utils/platform';
 import React, { useState, useRef, useEffect } from 'react';
 import { Plus, ArrowUp, RefreshCw, Square, Globe, MonitorOff } from 'lucide-react';
-import { Attachment, ModelProvider, ZaiThinkingLevel } from '../../types';
+import { Attachment, ModelProvider, QueuedPrompt, ZaiThinkingLevel } from '../../types';
 import { alertDialog } from '../modals/AppDialog';
 import { AttachmentPreview } from '../shared/AttachmentViews';
 import { ProviderLogo } from '../shared/ProviderLogo';
@@ -26,6 +26,10 @@ interface ChatInputBarProps {
   onToggleDeepThink?: () => void;
   onSend: (text: string, attachments: Attachment[]) => void;
   onStop: () => void;
+  queued: QueuedPrompt[];
+  onRemoveQueued: (id: string) => void;
+  behavior: 'queue' | 'interrupt';
+  onQueue?: (text: string, attachments: Attachment[], interrupt: boolean) => boolean;
   onOpenFolder: () => void;
   providerControl?: React.ReactNode;
   provider?: 'deepseek' | 'gemini' | 'chatgpt' | 'zai';
@@ -52,7 +56,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
   isDeepThink,
   onToggleDeepThink,
   onSend,
-  onStop,
+  onStop, queued, onRemoveQueued, behavior, onQueue,
   providerControl,
   provider,
   geminiThinking,
@@ -98,10 +102,10 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
   }, [val]);
 
   useEffect(() => {
-    if (!sendBlocked && attachments.length > 0) {
+    if (!isRunning && !sendBlocked && attachments.length > 0) {
       stageToProvider(provider ?? 'deepseek', attachments);
     }
-  }, [attachments, provider, sendBlocked]);
+  }, [attachments, provider, sendBlocked, isRunning]);
 
   useEffect(() => {
   const onInsertText = (e: Event) => {
@@ -201,13 +205,12 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.nativeEvent.isComposing && (submitWithCtrlEnter ? e.ctrlKey || e.metaKey : !e.shiftKey)) {
       e.preventDefault();
-      if (isRunning || sendBlocked) return;
-      submit();
+      submit(behavior === 'interrupt');
     }
   };
 
-  const submit = () => {
-    if (isRunning || sendBlocked) return;
+  const submit = (interrupt = false) => {
+    if (sendBlocked || (isRunning && !onQueue)) return;
     if (val.length > maxMessageChars) {
       alertDialog({
         title: t.msgTooLongTitle,
@@ -216,7 +219,9 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
       return;
     }
     if (val.trim() || attachments.length > 0) {
-      onSend(val.trim(), attachments);
+      if (isRunning) {
+        if (!onQueue?.(val.trim(), attachments, interrupt)) return;
+      } else onSend(val.trim(), attachments);
       setVal('');
       setAttachments([]);
     }
@@ -237,6 +242,13 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
         accept="image/*,.pdf,.doc,.docx,.xlsx,.xls,.ppt,.pptx,.txt,.json,.js,.ts,.tsx,.jsx,.html,.css,.rs,.py"
         style={{ display: 'none' }}
       />
+      {queued.length > 0 && <div className="mg-queued">
+        {queued.map(item => <div key={item.id}>
+          <strong>{item.interruptId ? t.waitingForStop : t.queueLabel}</strong>
+          <span dir="auto">{item.text || item.attachments.map(file => file.name).join(', ')}</span>
+          <button type="button" onClick={() => onRemoveQueued(item.id)}>{t.removeBtn}</button>
+        </div>)}
+      </div>}
       <div
         className="mg-composer-card"
         data-dragging={isDragging ? 'true' : 'false'}
@@ -269,7 +281,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
               lang={lang}
               onRemove={(id) => {
                 setAttachments(prev => prev.filter(a => a.id !== id));
-                unstageAttachment(provider ?? 'deepseek', id);
+                if (!isRunning) unstageAttachment(provider ?? 'deepseek', id);
               }}
             />
             <span style={{ fontSize: 10, color: 'var(--text-dim)', marginLeft: 'auto' }}>{attachments.length}/{MAX_ATTACHMENTS}</span>
@@ -284,7 +296,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
           onChange={(e) => handleValChange(e.target.value)}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          placeholder={isAndroid ? t.androidComposerPlaceholder : isRunning ? t.inputRunningPlaceholder : t.inputIdlePlaceholder}
+          placeholder={isAndroid ? t.androidComposerPlaceholder : onQueue ? t.nextPrompt : isRunning ? t.inputRunningPlaceholder : t.inputIdlePlaceholder}
           dir={val ? 'auto' : (isFa ? 'rtl' : 'ltr')}
           style={{
             display: 'block',
@@ -313,7 +325,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
           >
             <Plus size={14} />
           </button>}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             {val.length >= charCounterAt && (
               <span className="code-font" style={{ fontSize: 10, flexShrink: 0, color: val.length >= maxMessageChars ? 'var(--diff-del-text)' : 'var(--text-dim)' }}>
                 {val.length}/{maxMessageChars}
@@ -391,6 +403,10 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
                 <span style={{ fontWeight: 600 }}>{getProviderDisplayName(provider)}</span>
               </button>
             </div>)}
+            {onQueue && <div className="mg-queue-actions">
+              <button type="button" disabled={!canSend} onClick={() => submit()}>{t.queueLabel}</button>
+              <button type="button" disabled={!canSend} onClick={() => submit(true)}>{t.interruptLabel}</button>
+            </div>}
             {isRunning ? (
               <button
                 key="stop"
@@ -406,7 +422,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
               <button
                 key="send"
                 type="button"
-                onClick={submit}
+                onClick={() => submit()}
                 aria-label={t.sendTip}
                 disabled={!canSend}
                 className="mg-send-btn"

@@ -851,6 +851,9 @@ test('Android retains terminal reply and Activity across quota failure, interrup
 test('Android recovery keeps the selected chat independent and holds an unknown outcome and Stop until lease settlement', async t => {
   const ui = await openUI(t, { userAgent: androidUA }, androidHistoryUI, origin + '/?fixture=recovery');
   await ui.getByText('Other saved message', { exact: true }).first().waitFor();
+  assert.equal(await ui.locator('.mg-queue-actions, .mg-queued, .mg-completion').count(), 0);
+  await ui.locator('main textarea').fill('Never submit after Android recovery');
+  await ui.locator('main textarea').press('Enter');
   await ui.waitForFunction(() => window.committedHistoryBatches.includes('3abcd000-0000-0000-0000-000000000000'));
   assert.equal(await ui.getByText('Recovered original prompt', { exact: true }).count(), 0);
   assert.equal(await ui.evaluate(() => localStorage.getItem('magnum_last_chat_deepseek')), 'other');
@@ -1059,4 +1062,223 @@ test('Android restores chat and local appearance without desktop controls', asyn
   await ui.reload();
   await ui.waitForFunction(() => document.documentElement.dataset.reduceTransparency === 'true'
     && window.historyPackets.some(e => e.sessionId === 'original'));
+});
+
+function queueFixture() {
+  localStorage.magnum_autopatch = '0';
+  localStorage.magnum_cmdapproval = '0';
+  localStorage.magnum_ignored_list = '["skip"]';
+  window.actions = [];
+  window.chimes = 0;
+  window.AudioContext = class { constructor() { window.chimes++; } };
+  window.__TAURI_INTERNALS__ = { invoke: async command =>
+    command.includes('backend_port') ? 5454 : command === 'read_ws_token' ? 'a'.repeat(64) : null };
+  window.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() {
+      window.socket = this;
+      setTimeout(() => {
+        this.onopen?.();
+        this.emit({ event: 'execution_state', run: null, pendingPatches: [],
+          capabilities: { runActivity: true, gitChanges: true } });
+        this.emit({ event: 'providers_status', deepseek: 'connected' });
+        this.emit({ event: 'workspace_loaded', path: '/project', tree: [] });
+      }, 0);
+    }
+    emit(packet) { this.onmessage?.({ data: JSON.stringify(packet) }); }
+    send(raw) { window.actions.push(JSON.parse(raw)); }
+    close() { this.readyState = 3; this.onclose?.(); }
+  };
+}
+
+async function queueUI(t) {
+  const ui = await openUI(t, {}, queueFixture);
+  await ui.waitForFunction(() => window.actions.some(a => a.action === 'get_sessions'));
+  const emit = (...events) => ui.evaluate(events => events.forEach(e => window.socket.emit(e)), events);
+  const sends = () => ui.evaluate(() => window.actions.filter(a => a.action === 'send_prompt'));
+  const composer = ui.locator('main textarea');
+  const enqueue = async (text, label = 'Queue') => {
+    await composer.fill(text);
+    await ui.getByRole('button', { name: label, exact: true }).click();
+    await ui.locator('.mg-queued').getByText(text, { exact: true }).waitFor();
+  };
+  return { ui, emit, sends, composer, enqueue };
+}
+
+const queueOwner = { provider: 'deepseek', accountKey: 'profile', sessionId: 'thread', runId: 'first' };
+const success = { ...queueOwner, event: 'task_finished', promptSent: true, outcome: 'completed' };
+
+test('desktop queue adopts only its new chat, drains once per matching release and never replays notifications', async t => {
+  const { ui, emit, sends, enqueue } = await queueUI(t);
+  await emit({ ...queueOwner, event: 'run_started', sessionId: null });
+  await ui.locator('main input[type=file]').last().setInputFiles({
+    name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('retained')
+  });
+  await ui.getByText('note.txt', { exact: true }).first().waitFor();
+  await enqueue('next');
+  await enqueue('third');
+  await emit({ ...success, runId: 'stale' });
+  assert.equal((await sends()).length, 0);
+  assert.equal(await ui.evaluate(() => window.chimes), 0);
+  await emit({ ...queueOwner, event: 'sessions_list', currentSessionId: 'thread', sessions: [] }, success, success);
+  await ui.waitForFunction(() => window.actions.some(a => a.action === 'send_prompt'));
+  const [next] = await sends();
+  assert.equal(next.prompt, 'next');
+  assert.equal(next.sessionId, 'thread');
+  assert.equal(next.afterRunId, 'first');
+  assert.equal(next.accountKey, 'profile');
+  assert.equal(next.workspacePath, '/project');
+  assert.equal(next.autoApplyPatch, false);
+  assert.equal(next.autoApproveCommand, true);
+  assert.deepEqual(next.ignoredPatterns, ['skip']);
+  assert.match(next.attachments[0].base64, /cmV0YWluZWQ=/);
+  assert.equal(await ui.evaluate(() => window.actions.some(a => a.action === 'stage_attachments')), false);
+  const second = { ...queueOwner, runId: 'second', requestId: next.requestId };
+  await emit({ ...second, event: 'run_started' }, success, { ...success, ...second, requestId: 'stale-request' });
+  assert.equal((await sends()).length, 1);
+  await emit({ ...success, ...second });
+  await ui.waitForFunction(() => window.actions.filter(a => a.action === 'send_prompt').length === 2);
+  assert.equal((await sends())[1].prompt, 'third');
+  assert.equal(await ui.evaluate(() => window.chimes), 2);
+  await ui.evaluate(() => window.socket.close());
+  await ui.waitForFunction(() => window.actions.filter(a => a.action === 'get_sessions').length === 2);
+  await emit(success, { ...success, ...second });
+  assert.equal(await ui.evaluate(() => window.chimes), 2);
+  assert.equal((await sends()).length, 2);
+});
+
+test('desktop interrupt waits for the matching Stop acknowledgement and ordinary Stop discards the queue', async t => {
+  const { ui, emit, sends, enqueue } = await queueUI(t);
+  await emit({ ...queueOwner, event: 'run_started' });
+  await enqueue('discard');
+  await ui.getByTitle('Stop', { exact: true }).click();
+  await emit({ ...success, event: 'task_stopped', outcome: 'stopped' });
+  await ui.locator('.mg-queued').waitFor({ state: 'hidden' });
+  assert.equal((await sends()).length, 0);
+  const owner = { ...queueOwner, runId: 'interrupt' };
+  await emit({ ...owner, event: 'run_started' });
+  await enqueue('replacement', 'Interrupt and send');
+  const stop = await ui.evaluate(() => window.actions.filter(a => a.action === 'stop_task').at(-1));
+  assert.equal(stop.runId, owner.runId);
+  assert.ok(stop.interruptId);
+  await emit({ ...success, event: 'task_stopped', outcome: 'stopped', interruptId: stop.interruptId });
+  assert.equal((await sends()).length, 0);
+  await emit({ ...owner, event: 'task_stopped', outcome: 'stopped', promptSent: true, interruptId: stop.interruptId });
+  await ui.waitForFunction(() => window.actions.some(a => a.action === 'send_prompt'));
+  const [sent] = await sends();
+  assert.equal(sent.prompt, 'replacement');
+  assert.equal(sent.interruptId, stop.interruptId);
+  assert.equal(await ui.evaluate(() => window.chimes), 0);
+});
+
+test('desktop queue refuses context drift, rejected requests and failed outcomes', async t => {
+  const { ui, emit, sends, enqueue } = await queueUI(t);
+  for (const [index, change] of [
+    { sessionId: 'other' }, { accountKey: 'other' }, { provider: 'gemini' },
+    { outcome: 'failed' }, { promptSent: false }, { workspace: true }, { access: true }
+  ].entries()) {
+    const run = { ...queueOwner, runId: 'changed-' + index };
+    await emit({ ...run, event: 'run_started' });
+    await enqueue('must stay local');
+    if (change.workspace) await emit({ event: 'workspace_loaded', path: '/other', tree: [] });
+    if (change.access) await emit({ ...run, event: 'session_access', status: 'denied' });
+    await emit({ ...success, ...run, ...change });
+    await ui.getByTitle('Stop', { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal((await sends()).length, 0);
+  }
+  await emit({ ...queueOwner, event: 'run_started' });
+  await enqueue('rejected');
+  await enqueue('never');
+  await emit(success);
+  await ui.waitForFunction(() => window.actions.some(a => a.action === 'send_prompt'));
+  const [request] = await sends();
+  await emit({ event: 'queue_rejected', requestId: 'unrelated' });
+  assert.equal(await ui.locator('[data-chat-messages]').getByText('rejected', { exact: true }).count(), 1);
+  await emit({ event: 'queue_rejected', requestId: request.requestId });
+  await ui.locator('[data-chat-messages]').getByText('rejected', { exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(await ui.locator('.mg-queued').count(), 0);
+  assert.equal((await sends()).length, 1);
+});
+
+test('desktop access retry stays with the same chat and rolls back only its unsent request', async t => {
+  const { ui, emit, sends, composer } = await queueUI(t);
+  const session = { id: 'thread', provider: 'deepseek', workspacePath: '/saved',
+    messages: [{ id: 'old', role: 'user', text: 'Keep this history', skill: 'plan' }] };
+  await emit({ event: 'session_loaded', session }, { event: 'session_access', sessionId: 'thread', status: 'ready' });
+  await composer.fill('unsent message');
+  await composer.press('Enter');
+  const [request] = await sends();
+  const owner = { ...queueOwner, requestId: request.requestId };
+  await emit({ ...owner, event: 'run_started' }, { ...owner, event: 'session_access', requestId: 'old', status: 'temporary' });
+  assert.equal(await ui.locator('[data-chat-messages]').getByText('Keep this history', { exact: true }).count(), 1);
+  assert.equal(await ui.locator('[data-chat-messages]').getByText('unsent message', { exact: true }).count(), 1);
+  await emit({ ...owner, event: 'session_access', status: 'sign_in' },
+    { ...owner, event: 'task_stopped', outcome: 'failed', promptSent: false });
+  await ui.locator('[data-access=sign_in]').waitFor();
+  await ui.locator('[data-chat-messages]').getByText('unsent message', { exact: true }).waitFor({ state: 'hidden' });
+  await composer.fill('preserved draft');
+  await ui.getByRole('button', { name: 'Check Again' }).click();
+  const retry = await ui.evaluate(() => window.actions.find(a => a.action === 'load_session'));
+  assert.equal(retry.sessionId, 'thread');
+  assert.equal(retry.provider, 'deepseek');
+  assert.equal(await ui.evaluate(() => window.actions.some(a => ['open_workspace', 'new_chat'].includes(a.action))), false);
+  await emit({ event: 'session_access', status: 'ready', sessionId: 'thread', navigationId: retry.navigationId - 1 });
+  await ui.locator('[data-access=checking]').waitFor();
+  for (const status of ['missing', 'disconnected', 'temporary', 'denied']) {
+    await emit({ event: 'session_access', status, sessionId: 'thread', navigationId: retry.navigationId });
+    await ui.locator('[data-access=' + status + ']').waitFor();
+    assert.equal(await composer.inputValue(), 'preserved draft');
+  }
+  assert.equal((await sends()).length, 1);
+});
+
+test('desktop queue retains rerun skills and approvals and discards queued work on disconnect', async t => {
+  const { ui, emit, sends, enqueue } = await queueUI(t);
+  const session = { id: 'thread', provider: 'deepseek', messages: [
+    { id: 'plan-message', role: 'user', text: 'plan this', skill: 'plan' }
+  ] };
+  await emit({ ...queueOwner, event: 'run_started', session });
+  await ui.locator('[data-message-id="plan-message"] .msg-rerun').click({ force: true });
+  await ui.locator('.mg-queued').getByText('plan this').waitFor();
+  await ui.keyboard.press('Control+,');
+  const dialog = ui.getByRole('dialog', { name: 'Settings & Filters' });
+  await dialog.locator('aside').getByText('Agents', { exact: true }).click();
+  await dialog.getByRole('switch', { name: 'Auto-Run Commands' }).click();
+  await ui.keyboard.press('Escape');
+  await emit(success);
+  await ui.waitForFunction(() => window.actions.some(a => a.action === 'send_prompt'));
+  const [next] = await sends();
+  assert.equal(next.skill, 'plan');
+  assert.equal(next.autoApproveCommand, true);
+  assert.equal(await ui.evaluate(() => localStorage.magnum_cmdapproval), '1');
+  const owner = { ...queueOwner, runId: 'resumed', requestId: next.requestId };
+  await emit({ ...owner, event: 'run_started' });
+  await enqueue('do not replay');
+  await ui.evaluate(() => window.socket.close());
+  await ui.waitForFunction(() => window.actions.filter(a => a.action === 'get_sessions').length === 2);
+  await emit({ event: 'execution_state', run: owner, session, pendingPatches: [],
+    capabilities: { runActivity: true, gitChanges: true } }, { ...success, ...owner });
+  await ui.getByTitle('Stop', { exact: true }).waitFor({ state: 'hidden' });
+  assert.equal((await sends()).length, 1);
+  assert.equal(await ui.locator('.mg-queued').count(), 0);
+});
+
+test('desktop preflight interrupt requires its own acknowledged release even for a new chat', async t => {
+  const { ui, emit, sends, enqueue } = await queueUI(t);
+  for (const match of [false, true]) {
+    const owner = { ...queueOwner, sessionId: null, runId: 'preflight-' + match };
+    await emit({ ...owner, event: 'run_started' });
+    await enqueue('early replacement', 'Interrupt and send');
+    const stop = await ui.evaluate(() => window.actions.filter(a => a.action === 'stop_task').at(-1));
+    await emit({ ...owner, event: 'task_stopped', outcome: 'stopped', promptSent: false,
+      interruptId: match ? stop.interruptId : 'other-window' });
+    await ui.locator('.mg-queued').waitFor({ state: 'hidden' });
+    if (!match) assert.equal((await sends()).length, 0);
+  }
+  await ui.waitForFunction(() => window.actions.some(a => a.action === 'send_prompt'));
+  const [next] = await sends();
+  assert.equal(next.afterRunId, 'preflight-true');
+  assert.equal(next.sessionId, null);
+  assert.equal(await ui.evaluate(() => window.chimes), 0);
 });

@@ -424,3 +424,36 @@ body, html, #root {
   border-radius: 6px;
   cursor: pointer;
 }
+
+.mg-queued {
+  width: 100%;
+  max-width: var(--chat-max-width, 780px);
+  max-height: 120px;
+  overflow: auto;
+  font-size: 12px;
+}
+.mg-queued > div, .mg-access-notice, .mg-queue-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mg-access-notice, .mg-queued > div, .mg-completion {
+  padding: 8px 14px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.mg-queued span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mg-access-notice { flex-wrap: wrap; font-size: 13px; }
+.mg-access-notice span { flex: 1 1 240px; overflow-wrap: anywhere; }
+.mg-access-notice button, .mg-queued button, .mg-queue-actions button {
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-main);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 5px 9px;
+  cursor: pointer;
+}
+.mg-queue-actions button:disabled { opacity: .5; cursor: default; }
+.mg-completion { color: var(--accent-green); text-align: center; font-size: 13px; }

@@ -860,6 +860,10 @@ try {
     const input = await this.findInputElement();
     if (!input) throw new Error(this.t('notReady'));
 
+    this.assertSendTarget?.();
+    await input.focus();
+    this.assertSendTarget?.();
+    if (this.isAborted) throw new Error(this.t('cancelled'));
     const filled = await this._fillComposerHuman(input, text);
     if (!filled) {
       throw new Error(this.t('sendFailed'));

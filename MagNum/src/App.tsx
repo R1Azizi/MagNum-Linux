@@ -11,6 +11,7 @@ import { ConnectionDock } from './components/layout/ConnectionDock';
 import { LeftSidebar } from './components/layout/LeftSidebar';
 import { EmptyState } from './components/chat/EmptyState';
 import { MessageList } from './components/chat/MessageList';
+import { InaccessibleChatNotice } from './components/chat/InaccessibleChatNotice';
 import { ChatInputBar } from './components/chat/ChatInputBar';
 import { InspectorDrawer } from './components/inspector/InspectorDrawer';
 import { stripSkillPrefix } from './utils/skills';
@@ -129,6 +130,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
 
   const {
     appSettings, updateAppSettings, ignoredPatterns, updateIgnoredPatterns,
+    completedRun, queueNotice, canQueue, queuedPrompts, enqueuePrompt, stopRun, removeQueued,
     activeWorkspace,
     inspectorCapabilities, engineConnected, inspectionRevision, requestInspector, localActivity,
     fileTree, fileTreeTruncated, androidPreview, openAndroidPreview, controlAndroidPreview,
@@ -392,14 +394,13 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
               onViewFiles={() => openRightTab('files')}
               onTerminal={() => openRightTab('terminal')}
             />}
-            {!isAndroid && accessStatus !== 'ready' && <section dir={language === 'fa' ? 'rtl' : 'ltr'} role="status" style={{ padding: '10px 16px', background: 'var(--bg-card)' }}>
-              <span>{accessMessage}</span>
-              {accessStatus !== 'checking' && <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-                <button onClick={newChat}>{t.startNewChat}</button>
-                <button onClick={() => sendAction('switch_provider_account', { provider: selectedProvider })}>{accessStatus === 'sign_in' ? t.signInAction : t.switchAccount}</button>
-                <button onClick={reconnect}>{accessStatus === 'disconnected' ? t.reconnect : t.checkAgain}</button>
-              </div>}
-            </section>}
+            {queueNotice && <p className="provider-warning" role="status">{queueNotice}</p>}
+            {!isAndroid && completedRun && <div key={completedRun} className="mg-completion" role="status">{t.notifDoneTitle}</div>}
+            {!isAndroid && accessStatus !== 'ready' && <InaccessibleChatNotice
+              lang={language} status={accessStatus} message={accessMessage} busy={isRunning || !engineConnected}
+              onRetry={reconnect} onNewChat={newChat}
+              onAccount={() => sendAction('switch_provider_account', { provider: selectedProvider })}
+            />}
             {captchaRequired !== null && <p role="status" dir="auto" className="provider-warning">{captchaRequired || t.captchaRequiredWarn}</p>}
             {cooldownMinutes > 0 && <p role="status" dir="auto" className="provider-warning">{t.providerCooldown(getProviderDisplayName(selectedProvider), cooldownMinutes)}</p>}
             {!currentSessionId && messages.length === 0 && !isRunning && !streamingState ? (
@@ -466,7 +467,9 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
                   activeRightTab={rightPanelTab}
                   openTabs={openTabs}
                   onCloseTab={closeRightTab}
-                  onReRunPrompt={(text, skillId) => sendPrompt(text, autoApplyPatch, [], ignoredPatterns, [], skillId || null, !requireCommandApproval)}
+                  onReRunPrompt={isRunning ? (canQueue ? (text, skillId) =>
+                    enqueuePrompt(text, [], skillId || null, autoApplyPatch, !requireCommandApproval, false) : undefined)
+                    : (text, skillId) => sendPrompt(text, autoApplyPatch, [], ignoredPatterns, [], skillId || null, !requireCommandApproval)}
                    onOpenIDE={() => sendAction('open_workspace_explorer')}
                    lang={language}
                    hasMoreMessages={hasMoreMessages}
@@ -505,7 +508,12 @@ isRunning={isRunning}
                 onSelectZaiThinking={setZaiThinking}
                         onToggleDeepThink={() => setDeepThink(!isDeepThink)}
                         onSend={(text, attachments) => sendPrompt(text, autoApplyPatch, [], ignoredPatterns, attachments, null, !requireCommandApproval)}
-                        onStop={() => sendAction('stop_task', { runId })}
+                        onStop={stopRun}
+                        queued={queuedPrompts}
+                        onRemoveQueued={removeQueued}
+                        behavior={appSettings.newMessageBehavior}
+                        onQueue={canQueue ? (text, attachments, interrupt) =>
+                          enqueuePrompt(text, attachments, null, autoApplyPatch, !requireCommandApproval, interrupt) : undefined}
                         onOpenFolder={handleOpenFolder}
                         onShowBrowser={() => sendAction('show_provider_browser', { provider: selectedProvider })}
                         onHideBrowser={() => sendAction('hide_provider_browser', { provider: selectedProvider })}
@@ -540,7 +548,7 @@ isRunning={isRunning}
               { runId: review.runId, proposalId: review.proposalId }
             )}
             androidCommandHelp={androidTools?.find(tool => tool.action === 'execute_command')?.description}
-            onStopRun={() => sendAction('stop_task', { runId })}
+            onStopRun={stopRun}
             terminalLogs={terminalLogs}
             patchHistory={patchHistory}
             fileTree={fileTree}

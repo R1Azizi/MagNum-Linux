@@ -599,8 +599,10 @@ class DeepSeekDriver {
       throw new Error(this.t('notReady'));
     }
 
-    const clickedInput = await this.humanClick(input);
-    if (!clickedInput) await input.focus();
+    this.assertSendTarget?.();
+    await this.humanClick(input);
+    this.assertSendTarget?.();
+    await input.focus();
     await this.page.waitForTimeout(Math.floor(Math.random() * 140) + 120);
 
     const fullText = String(text);
@@ -778,22 +780,19 @@ class DeepSeekDriver {
         };
         const chatVal = inputEl ? ((inputEl.value !== undefined ? inputEl.value : inputEl.innerText) || '').trim() : '';
         let isStopButtonActive = false;
-        for (const b of document.querySelectorAll('button, div[role="button"]')) {
-          if (!visible(b) || !enabled(b)) continue;
-          const cls = (b.className || '').toString();
-          const aria = (b.getAttribute('aria-label') || b.getAttribute('title') || '').toLowerCase();
-          const svg = b.querySelector('svg');
-          if (/stop/i.test(aria) || hasStopRect(svg)) {
-            isStopButtonActive = true;
-            break;
-          }
-          if (cls.includes('ds-button--primary') && cls.includes('ds-button--circle') && chatVal === '') {
-            const html = svg ? svg.innerHTML : '';
-            if (!html.includes('M8.3125 0.980206')) {
-              isStopButtonActive = true;
-              break;
-            }
-          }
+        // Explicit Stop labels may live outside the composer. Only infer
+        // generation from icon shapes inside the current composer.
+        const buttons = 'button, div[role="button"]';
+        isStopButtonActive = Array.from(document.querySelectorAll(buttons)).some(b =>
+          visible(b) && enabled(b) && /stop/i.test(b.getAttribute('aria-label') || b.title || ''));
+        let shell = inputEl?.parentElement;
+        for (let depth = 0; !isStopButtonActive && shell && shell !== document.body && depth < 6; depth++, shell = shell.parentElement) {
+          const primary = shell.querySelector('.ds-button--primary.ds-button--circle');
+          if (!primary) continue;
+          const svg = primary.querySelector('svg');
+          isStopButtonActive = visible(primary) && enabled(primary) &&
+            (hasStopRect(svg) || (chatVal === '' && !!svg && !svg.innerHTML.includes('M8.3125 0.980206')));
+          break;
         }
 
         const assistantItemsAfterUser = turnItems.filter(it =>

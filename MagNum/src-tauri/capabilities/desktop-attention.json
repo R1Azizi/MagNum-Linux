@@ -1,0 +1,7 @@
+{
+  "identifier": "desktop-attention",
+  "description": "Allow the Linux main UI to request attention after a completed run",
+  "platforms": ["linux"],
+  "webviews": ["main"],
+  "permissions": ["core:window:allow-request-user-attention"]
+}

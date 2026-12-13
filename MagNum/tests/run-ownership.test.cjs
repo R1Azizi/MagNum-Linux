@@ -106,18 +106,29 @@ test('two clients, scoped process trees, reconnect and retry', { skip: !['linux'
   assert.equal(snapshot.run.runId, first.runId);
   assert.equal(snapshot.commandId, term.commandId);
   c.send('terminal_interrupt', { commandId: first.runId });
-  c.send('stop_task', { runId: first.runId });
+  c.send('stop_task', { runId: first.runId, interruptId: 'replacement' });
   c.send('stop_task', { runId: first.runId });
   c.send('send_prompt', request);
   assert.equal((await c.event('run_busy')).runId, first.runId);
-  await c.event('task_stopped', e => e.runId === first.runId);
+  const release = await c.event('task_stopped', e => e.runId === first.runId);
+  assert.equal(release.interruptId, 'replacement');
+  assert.equal(release.outcome, 'stopped');
   await until(() => agentPids.every(pid => !alive(pid)), 'agent cleanup');
   assert.ok(terminalPids.every(alive));
-  c.send('send_prompt', { prompt: 'hello' });
+  const followUp = { prompt: 'hello', afterRunId: release.runId, workspacePath: dir,
+    accountKey: release.accountKey, sessionId: release.sessionId, provider: release.provider, interruptId: 'replacement' };
+  for (const mismatch of [{ accountKey: 'other' }, { sessionId: null }, { workspacePath: dir + '-other' },
+    { interruptId: 'wrong-stop' }, { provider: 'gemini' }]) {
+    c.send('send_prompt', { ...followUp, ...mismatch, requestId: 'wrong-owner' });
+    assert.equal((await c.event('queue_rejected')).requestId, 'wrong-owner');
+  }
+  c.send('send_prompt', followUp);
   const retry = await c.event('run_started');
   assert.notEqual(retry.runId, first.runId);
   c.send('stop_task', { runId: first.runId });
-  await c.event('task_finished', e => e.runId === retry.runId);
+  assert.equal((await c.event('task_finished', e => e.runId === retry.runId)).outcome, 'completed');
+  c.send('send_prompt', { ...followUp, requestId: 'duplicate' });
+  assert.equal((await c.event('queue_rejected')).requestId, 'duplicate');
   c.send('terminal_interrupt', { commandId: term.commandId });
   await c.event('terminal_prompt', e => e.commandId === term.commandId);
   await until(() => terminalPids.every(pid => !alive(pid)), 'terminal cleanup');

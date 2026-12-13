@@ -1395,7 +1395,7 @@ MANDATORY FORMAT: Reply ONLY with ONE fenced \`\`\`json code block (first line M
           if (consecutiveMalformedRetries > 2) {
             const limitMsg = this.L().unusableRespMsg;
             this.emit('agent_message', { role: 'agent', text: limitMsg, thought: '', action: 'finish' });
-            this.emit('task_finished', { summary: limitMsg });
+            this.emit('task_finished', { summary: limitMsg, outcome: 'failed' });
             taskFinished = true;
             break;
           }
@@ -1487,7 +1487,7 @@ MANDATORY FORMAT: Reply ONLY with ONE fenced \`\`\`json code block (first line M
           if (consecutiveMalformedRetries > 2) {
             const limitMsg = this.L().unusableRespMsg;
             this.emit('agent_message', { role: 'agent', text: limitMsg, thought: '', action: 'finish' });
-            this.emit('task_finished', { summary: limitMsg });
+            this.emit('task_finished', { summary: limitMsg, outcome: 'failed' });
             taskFinished = true;
             break;
           }

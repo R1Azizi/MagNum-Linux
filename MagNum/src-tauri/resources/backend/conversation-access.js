@@ -108,10 +108,11 @@ async function checkConversation(page, provider, target, diagnose) {
     if (status >= 400) return 'temporary';
     // SPA error banners and conversation turns arrive after the document shell.
     const result = await page.waitForFunction(({ host, route, expected, turns, composer }) => {
+      if (host === 'chat.z.ai' && document.querySelector('#chat-container[data-guest="true"]')) return 'sign_in';
       const notice = Array.from(document.querySelectorAll('[role="alert"], [role="dialog"], [class*="error-page"], [class*="not-found"], mat-snack-bar-container, h1'))
-        .filter(el => !el.closest('article, [data-message-author-role], ms-chat-turn, .ds-message, .chat-assistant, .user-message'))
+        .filter(el => !el.closest('article, pre, code, [data-turn], [data-message-author-role], ms-chat-turn, ms-code-block, .ds-message, .ds-markdown, [data-virtual-list-item-key], .chat-assistant, .user-message'))
         .map(el => el.innerText).join(' ');
-      if (/conversation not found|chat not found|session does not exist|conversation (?:was|has been) deleted|prompt not found/i.test(notice)) return 'missing';
+      if (/conversation not found|chat not found|session does not exist|conversation (?:was|has been) deleted|prompt not found|chat has been deleted|session not found/i.test(notice)) return 'missing';
       if (/access denied|do not have access|don.t have (?:access|permission)|permission denied|request access/i.test(notice)) return 'denied';
       if (/accounts\.google\.com|auth\.openai\.com|\/sign_in|\/auth\/login/.test(location.href)) return 'sign_in';
       if (host === 'chat.z.ai' && location.hostname === host && /^\/auth(?:\/|$)/.test(location.pathname)) return 'sign_in';
@@ -131,6 +132,7 @@ async function checkConversation(page, provider, target, diagnose) {
     }, { timeout: 12000 }).then(handle => handle.jsonValue()).catch(() => null);
     if (provider === 'zai' && isZaiSignIn(page.url())) return 'sign_in';
     if (result && result !== 'ready') return result;
+    if (page.isClosed()) return 'disconnected';
     const auth = diagnosisStatus(await diagnose(page));
     return auth === 'ready' && (!result || !sameConversation(provider, target, page.url())) ? 'temporary' : auth;
   } catch { return page.isClosed() ? 'disconnected' : 'temporary'; }

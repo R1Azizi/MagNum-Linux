@@ -162,7 +162,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', flex: 1, overflowY: 'auto' }}>
-          {matches(t.general, t.languageSetting, t.submitWithCtrlEnterSetting, isAndroid ? '' : [t.startupRestoreSetting, t.showTipsSetting, t.filterTitle].join(' ')) && <div
+          {matches(t.general, t.languageSetting, t.submitWithCtrlEnterSetting, isAndroid ? '' : [t.startupRestoreSetting, t.showTipsSetting, t.filterTitle, t.completionSoundSetting, t.systemNotificationsSetting, t.queueLabel, t.interruptLabel].join(' ')) && <div
             onClick={() => setActiveCategory('general')}
             className="mg-settings-nav hover-bright"
             data-active={activeCategory === 'general' ? 'true' : 'false'}
@@ -368,6 +368,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
               {!isAndroid && toggle(t.startupRestoreSetting, settings.startupRestore === 'default',
                 restore => onUpdateSettings({ startupRestore: restore ? 'default' : 'clean' }))}
+              {!isAndroid && <>
+                <div className="mg-preference">
+                  <span>{t.newMessageBehavior}</span>
+                  <MotionSegmented value={settings.newMessageBehavior} options={['queue', 'interrupt'] as const}
+                    labels={{ queue: t.queueLabel, interrupt: t.interruptLabel }}
+                    onChange={newMessageBehavior => onUpdateSettings({ newMessageBehavior })} />
+                </div>
+                {toggle(t.systemNotificationsSetting, settings.systemNotifications,
+                  systemNotifications => onUpdateSettings({ systemNotifications }))}
+                {toggle(t.completionSoundSetting, settings.completionSound,
+                  completionSound => onUpdateSettings({ completionSound }))}
+              </>}
               {!isAndroid && toggle(t.showTipsSetting, settings.showTips, showTips => onUpdateSettings({ showTips }))}
               {!isAndroid && <div className="mg-preference">
                 <button className="mg-btn-primary" type="button" onClick={onManageFilters}>{t.filterTitle}</button>

@@ -398,7 +398,9 @@ class GeminiDriver {
     };
     const input = await this.findInputElement();
     if (!input) throw new Error(this.t('notReady'));
+    this.assertRoute(target);
     await input.focus();
+    this.assertRoute(target);
     await this.page.waitForTimeout(150);
     let result = null;
     for (let attempt = 1; attempt <= 2 && !(result && result.ok); attempt++) {
