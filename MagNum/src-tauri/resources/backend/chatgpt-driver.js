@@ -211,31 +211,31 @@ class ChatGptDriver {
   }
 
   async findInputElement() {
+    if (!this.page || this.page.isClosed()) return null;
     for (const sel of COMPOSER_SEL.split(', ')) {
       const loc = this.page.locator(sel);
       const n = await loc.count().catch(() => 0);
       for (let i = n - 1; i >= 0; i--) {
-        const item = loc.nth(i);
-        if (await item.isVisible({ timeout: 400 }).catch(() => false)) return item;
+        const input = loc.nth(i);
+        const usable = await input.evaluate(el => {
+          const { width, height } = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+          return width >= 4 && height >= 4 && style.visibility === 'visible' && style.opacity !== '0'
+            && !el.matches(':disabled, [readonly]') && !el.closest('[inert]');
+        }, null, { timeout: 500 }).catch(() => false);
+        if (usable) return input;
       }
     }
     return null;
   }
 
-  async readComposerText() {
-    if (!this.page || this.page.isClosed()) return '';
-    return await this.page.evaluate((sel) => {
-      const visible = (el) => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        return r && r.width > 4 && r.height > 4;
-      };
-      const el = Array.from(document.querySelectorAll(sel)).reverse().find(visible);
-      if (!el) return '';
-      const isField = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT';
-      const txt = isField ? el.value : (el.innerText || el.textContent || '');
+  async readComposerText(input = null) {
+    input ??= await this.findInputElement();
+    if (!input) return '';
+    return input.evaluate(el => {
+      const txt = el.value ?? el.innerText ?? el.textContent;
       return String(txt || '').replace(/\u00a0/g, ' ').trim();
-    }, COMPOSER_SEL).catch(() => '');
+    }, null, { timeout: 500 }).catch(() => '');
   }
 
   async removeAttachmentCards({ names = null, pastedOnly = false, target = this.page.url() } = {}) {
@@ -282,10 +282,10 @@ class ChatGptDriver {
 
     for (let attempt = 1; attempt <= attempts; attempt++) {
       if (this.page.url() !== target || this.isAborted) return false;
-      if (!(await this.readComposerText())) {
+      if (!(await this.readComposerText(input))) {
         if (attempts > 2) {
           await this.page.waitForTimeout(attempt === 1 ? 450 : settleMs);
-          if (!(await this.readComposerText())) return true;
+          if (!(await this.readComposerText(input))) return true;
           continue;
         }
         return true;
@@ -294,15 +294,9 @@ class ChatGptDriver {
       await input.focus().catch(() => {});
       await this.page.waitForTimeout(80);
 
-      await this.page.evaluate(({ sel, target }) => {
+      if (this.page.url() !== target || this.isAborted) return false;
+      await input.evaluate((el, target) => {
         if (location.href !== target) return;
-        const visible = (el) => {
-          if (!el) return false;
-          const r = el.getBoundingClientRect();
-          return r && r.width > 4 && r.height > 4;
-        };
-        const el = Array.from(document.querySelectorAll(sel)).reverse().find(visible);
-        if (!el) return;
         const isField = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT';
         const fire = () => {
           try { el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })); } catch {}
@@ -331,17 +325,19 @@ class ChatGptDriver {
           while (el.firstChild) el.removeChild(el.firstChild);
         }
         fire();
-      }, { sel: COMPOSER_SEL, target }).catch(() => {});
+      }, target, { timeout: 500 }).catch(() => {});
 
-      if (await this.readComposerText()) {
-        await this.page.keyboard.press('Control+a').catch(() => {});
-        await this.page.keyboard.press('Backspace').catch(() => {});
+      if (await this.readComposerText(input)) {
+        if (this.page.url() !== target || this.isAborted) return false;
+        await input.press('Control+a', { timeout: 500 }).catch(() => {});
+        if (this.page.url() !== target || this.isAborted) return false;
+        await input.press('Backspace', { timeout: 500 }).catch(() => {});
       }
 
       await this.page.waitForTimeout(settleMs);
-      if (!(await this.readComposerText())) return true;
+      if (!(await this.readComposerText(input))) return true;
     }
-    return !(await this.readComposerText());
+    return !(await this.readComposerText(input));
   }
 
   async clickContinueButton() {
@@ -418,24 +414,11 @@ class ChatGptDriver {
     throw this.chatChanged();
   }
 
-  async clickSendButton(target) {
-    this.assertRoute(target);
-    return this.page.evaluate(({ target, composerSelector, sendSelector }) => {
-      if (location.href !== target) return false;
-      const editor = Array.from(document.querySelectorAll(composerSelector)).reverse().find(el => el.getClientRects().length);
-      if (!editor) return false;
-      const form = editor.closest('form');
-      const scope = form || editor.closest('[data-composer-body]') || document;
-      const button = Array.from(scope.querySelectorAll(sendSelector)).find(b => {
-        const label = b.getAttribute('aria-label') || '';
-        return !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.getClientRects().length
-          && !b.closest('[inert]') && !/stop|cancel|voice|attach|upload|file|dictat/i.test(label)
-          && !b.matches('[data-composer-stop], [data-composer-voice-start], [data-composer-voice-stop], [data-dictation-button]');
-      });
-      if (!button) return false;
-      button.click();
-      return true;
-    }, { target, composerSelector: COMPOSER_SEL, sendSelector: SEND_SEL });
+  sendFailure(stage) {
+    const code = `CHATGPT_${stage}`;
+    const error = new Error(`${this.t('sendFailed')} [${code}]`);
+    error.code = code;
+    return error;
   }
 
   async uploadFiles(filePaths = []) {
@@ -466,27 +449,19 @@ class ChatGptDriver {
     return this.removeAttachmentCards({ names });
   }
 
-  async _getComposerState() {
-    if (!this.page || this.page.isClosed()) return null;
-    return await this.page.evaluate(({ compSel, sendSel }) => {
+  async _getComposerState({ submit = null } = {}) {
+    const input = await this.findInputElement();
+    if (!input) return null;
+    if (submit) this.assertRoute(submit.target);
+    return input.evaluate((ed, { sendSel, submit }) => {
+      if (submit && location.href !== submit.target) return null;
       const visible = (el) => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        if (!r || r.width < 4 || r.height < 4) return false;
-        const st = window.getComputedStyle(el);
-        return st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
+        const { width, height } = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return width >= 4 && height >= 4 && style.visibility === 'visible' && style.opacity !== '0';
       };
 
-      const ed = Array.from(document.querySelectorAll(compSel))
-        .reverse()
-        .find(el => visible(el) && !el.hasAttribute('disabled'));
-      if (!ed) return null;
-
-      const composerShell =
-        ed.closest('form[data-chatgpt-composer]') ||
-        ed.closest('[data-composer-body]') ||
-        ed.closest('form') ||
-        document.body;
+      const composerShell = ed.closest('form') || ed.closest('[data-composer-body]') || document.body;
 
       const isField = ed.tagName === 'TEXTAREA' || ed.tagName === 'INPUT';
       const val = ((isField ? ed.value : (ed.innerText || ed.textContent)) || '').replace(/\u00a0/g, ' ');
@@ -532,23 +507,19 @@ class ChatGptDriver {
         }
       }
 
-      const sendBtns = Array.from(composerShell.querySelectorAll(sendSel)).filter(b => {
-        if (!visible(b)) return false;
-        const label = (b.getAttribute('aria-label') || '').toLowerCase();
-        if (/voice|dictate|microphone|record|stop|cancel/.test(label)) return false;
-        if (
-          b.hasAttribute('data-composer-voice-start') ||
-          b.hasAttribute('data-dictation-button') ||
-          b.hasAttribute('data-composer-stop') ||
-          b.hasAttribute('data-composer-voice-stop')
-        ) return false;
-        if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
-        return true;
+      const button = Array.from(composerShell.querySelectorAll(sendSel)).find(b => {
+        const label = b.getAttribute('aria-label') || '';
+        return visible(b) && !b.matches(':disabled, [aria-disabled="true"]') && !b.closest('[inert]')
+          && !/stop|cancel|voice|attach|upload|file|dictat|microphone|record/i.test(label)
+          && !b.matches('[data-composer-stop], [data-composer-voice-start], [data-composer-voice-stop], [data-dictation-button]');
       });
-      const sendReady = sendBtns.length > 0 && !addingPasted;
+      const sendReady = Boolean(button) && !addingPasted;
+      // Recheck the matched draft and the same Send control immediately before submitting.
+      const clicked = Boolean(submit && sendReady && val === submit.val && pastedCount === submit.pastedCount);
+      if (clicked) button.click();
 
-      return { val, valLen, hasLiteralPaste, cardCount, pastedCount, addingPasted, sendReady };
-    }, { compSel: COMPOSER_SEL, sendSel: SEND_SEL }).catch(() => null);
+      return { val, valLen, hasLiteralPaste, cardCount, pastedCount, addingPasted, sendReady, clicked };
+    }, { sendSel: SEND_SEL, submit }, { timeout: 500 }).catch(() => null);
   }
 
   async _waitForPasteAccepted(preSnap, expectedLen, timeoutMs, target) {
@@ -570,16 +541,10 @@ class ChatGptDriver {
     return { accepted: false, mode: null };
   }
 
-  async _dispatchSyntheticPaste(text, target) {
-    return await this.page.evaluate(({ compSel, content, target }) => {
+  async _dispatchSyntheticPaste(input, text, target) {
+    this.assertRoute(target);
+    return input.evaluate((el, { content, target }) => {
       if (location.href !== target) return false;
-      const visible = (el) => {
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        return r && r.width > 4 && r.height > 4;
-      };
-      const el = Array.from(document.querySelectorAll(compSel)).reverse().find(visible);
-      if (!el) return false;
       el.focus();
       try {
         const dt = new DataTransfer();
@@ -589,7 +554,7 @@ class ChatGptDriver {
       } catch {
         return false;
       }
-    }, { compSel: COMPOSER_SEL, content: text, target }).catch(() => false);
+    }, { content: text, target }, { timeout: 500 }).catch(() => false);
   }
 
   async _insertInlineText(input, fullText, target) {
@@ -602,15 +567,8 @@ class ChatGptDriver {
     const minExpected = Math.max(1, Math.min(Math.floor(fullText.trim().length * 0.7), 50));
     if (!snap || snap.valLen < minExpected) {
       this.assertRoute(target);
-      await this.page.evaluate(({ sel, content, target }) => {
+      await input.evaluate((el, { content, target }) => {
         if (location.href !== target) return;
-        const visible = (el) => {
-          if (!el) return false;
-          const r = el.getBoundingClientRect();
-          return r && r.width > 4 && r.height > 4;
-        };
-        const el = Array.from(document.querySelectorAll(sel)).reverse().find(visible);
-        if (!el) return;
         el.focus();
         const isField = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT';
         if (isField) {
@@ -627,7 +585,7 @@ class ChatGptDriver {
           selection.addRange(range);
           document.execCommand('insertText', false, content);
         }
-      }, { sel: COMPOSER_SEL, content: fullText, target }).catch(() => {});
+      }, { content: fullText, target }, { timeout: 500 }).catch(() => {});
       await this.page.waitForTimeout(250);
     }
   }
@@ -665,20 +623,20 @@ class ChatGptDriver {
     this.assertRoute(target);
     let pasted = false;
     if (!isNewPage('chatgpt', target) && (full.length > 60 || /[\r\n]/.test(full))) {
-      if (await this._dispatchSyntheticPaste(full, target)) {
+      if (await this._dispatchSyntheticPaste(input, full, target)) {
         const result = await this._waitForPasteAccepted(composer, full.length, 1000, target);
         pasted = result.accepted && result.mode === 'card';
       }
     }
 
-    let ready = false;
+    let ready = null;
     if (pasted) {
       const deadline = Date.now() + 3500;
       while (Date.now() < deadline) {
         this.assertRoute(target);
         const state = await this._getComposerState();
         if (state?.sendReady && state.pastedCount > composer.pastedCount) {
-          ready = true;
+          ready = state;
           break;
         }
         await this.page.waitForTimeout(100);
@@ -689,26 +647,27 @@ class ChatGptDriver {
       this.assertRoute(target);
       if (!await this.clearComposer({ attempts: 2, waitMs: 2000, settleMs: 100, clearPastedOnly: true, target })) {
         this.assertRoute(target);
-        throw new Error(this.t('sendFailed'));
+        throw this.sendFailure('COMPOSER_CLEAR_FAILED');
       }
       const inlineInput = await this.findInputElement();
       if (!inlineInput) throw new Error(this.t('notReady'));
       await this._insertInlineText(inlineInput, full, target);
       const deadline = Date.now() + 3500;
+      let state;
       while (Date.now() < deadline) {
         this.assertRoute(target);
-        const state = await this._getComposerState();
+        state = await this._getComposerState();
         if (state?.sendReady && normalizePrompt(state.val) === expected) {
-          ready = true;
+          ready = state;
           break;
         }
         await this.page.waitForTimeout(100);
       }
-    }
-
-    if (!ready) {
-      this.assertRoute(target);
-      throw new Error(this.t('sendFailed'));
+      if (!ready) {
+        this.assertRoute(target);
+        if (!state) throw new Error(this.t('notReady'));
+        throw this.sendFailure(normalizePrompt(state.val) === expected ? 'SEND_NOT_READY' : 'COMPOSER_MISMATCH');
+      }
     }
 
     // The user message ID from this Send must be rendered on the
@@ -716,9 +675,10 @@ class ChatGptDriver {
     const firstTurn = isNewPage('chatgpt', target);
     const { submission, dispose } = this.observeSubmission(target, full, pasted);
     try {
-      if (!await this.clickSendButton(target)) {
+      const sent = await this._getComposerState({ submit: { target, val: ready.val, pastedCount: ready.pastedCount } });
+      if (!sent?.clicked) {
         this.assertRoute(target);
-        throw new Error(this.t('sendFailed'));
+        throw this.sendFailure('CLICK_BLOCKED');
       }
       const deadline = Date.now() + 8000;
       while (Date.now() < deadline) {
@@ -1019,16 +979,15 @@ class ChatGptDriver {
       this._baseline = null;
       this.replyUrl = null;
       this.replyUserId = null;
-      const checkClean = () => this.page.evaluate((compSel) => {
-        if (location.origin !== 'https://chatgpt.com' || location.pathname !== '/') return false;
-        const hasTurns = document.querySelectorAll('[data-response-body], [data-message-author-role], [data-turn]').length > 0;
-        if (hasTurns) return false;
-        const ed = document.querySelector(compSel);
-        const val = ed ? ((ed.value !== undefined ? ed.value : ed.innerText) || '').replace(/\u00a0/g, ' ').trim() : '';
-        const att = document.querySelector('[data-composer-attachments]');
-        const hasAtt = Boolean(att && att.children.length > 0);
-        return !val && !hasAtt;
-      }, COMPOSER_SEL).catch(() => false);
+      const checkClean = async () => {
+        const cleanPage = await this.page.evaluate(() => {
+          if (location.origin !== 'https://chatgpt.com' || location.pathname !== '/') return false;
+          const hasTurns = document.querySelectorAll('[data-response-body], [data-message-author-role], [data-turn]').length > 0;
+          const att = document.querySelector('[data-composer-attachments]');
+          return !hasTurns && !att?.children.length;
+        }).catch(() => false);
+        return cleanPage && !(await this.readComposerText());
+      };
 
       if (await checkClean()) return true;
 

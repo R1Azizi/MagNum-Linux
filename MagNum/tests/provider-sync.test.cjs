@@ -20,15 +20,18 @@ async function fixture(t, origin, markup) {
   return page;
 }
 
-test('ChatGPT sends an ordered multiline first turn once when the rich-text caret moves', { skip }, async t => {
+test('ChatGPT sends an ordered multiline first turn once through the active rich-text editor when the caret moves', { skip }, async t => {
   const origin = 'https://chatgpt.com';
   const page = await fixture(t, origin, `
     <div id="turns"></div>
-    <form data-chatgpt-composer>
-      <div id="prompt-textarea" class="ProseMirror" data-composer-markdown contenteditable="true"
-        style="white-space: pre-wrap; min-height: 2em">Draft to clear</div>
-      <button type="submit" aria-label="Send" disabled>Send</button>
+    <form>
+      <div data-composer-body>
+        <div id="prompt-textarea" class="ProseMirror" data-composer-markdown contenteditable="true"
+          style="white-space: pre-wrap; min-height: 2em">Draft to clear</div>
+      </div>
+      <footer><button type="submit" aria-label="Send" disabled>Send</button></footer>
     </form>
+    <form><textarea data-mobile-composer-prompt>Secondary draft</textarea></form>
     <script>
       const editor = document.querySelector('#prompt-textarea');
       const button = document.querySelector('button');
@@ -91,6 +94,7 @@ test('ChatGPT sends an ordered multiline first turn once when the rich-text care
   assert.ok(result.caretMoves > 0);
   assert.equal(result.clicks, 1);
   assert.equal(result.submissions, 1);
+  assert.equal(await page.locator('[data-mobile-composer-prompt]').inputValue(), 'Secondary draft');
   const firstDifference = Array.from(prompt).findIndex((char, index) => char !== result.text[index]);
   assert.ok(result.text === prompt, 'The submitted prompt must exactly match the multiline payload ' +
     JSON.stringify({ firstDifference, expectedLength: prompt.length, actualLength: result.text.length,
@@ -98,6 +102,47 @@ test('ChatGPT sends an ordered multiline first turn once when the rich-text care
       nonbreakingSpaces: result.text.split('\u00a0').length - 1
     }));
   assert.equal(await driver.getChatUrl(), origin + '/c/fixture-rich-text');
+});
+
+test('ChatGPT reports why Send was blocked without clicking', { skip }, async t => {
+  const origin = 'https://chatgpt.com';
+  const page = await fixture(t, origin, `
+    <form data-chatgpt-composer>
+      <textarea id="prompt-textarea"></textarea>
+      <button type="submit" aria-label="Send" disabled>Send</button>
+    </form>
+    <script>
+      const editor = document.querySelector('textarea');
+      const button = document.querySelector('button');
+      window.clicks = 0;
+      button.onclick = event => {
+        event.preventDefault();
+        window.clicks++;
+      };
+      editor.oninput = () => {
+        if (window.failure === 'COMPOSER_MISMATCH') editor.value += ' extra text';
+        button.disabled = window.failure === 'SEND_NOT_READY';
+      };
+    </script>`);
+
+  for (const stage of ['COMPOSER_MISMATCH', 'SEND_NOT_READY', 'CLICK_BLOCKED']) {
+    await t.test(stage, async () => {
+      await page.goto(origin + '/');
+      await page.evaluate(stage => { window.failure = stage; }, stage);
+      const driver = new ChatGptDriver(page);
+      if (stage === 'CLICK_BLOCKED') {
+        const getState = driver._getComposerState.bind(driver);
+        driver._getComposerState = async options => {
+          if (options?.submit) await page.evaluate(() => { document.querySelector('button').disabled = true; });
+          return getState(options);
+        };
+      }
+      await assert.rejects(driver.sendMessage('Synthetic prompt for the Send check'), {
+        code: 'CHATGPT_' + stage
+      });
+      assert.equal(await page.evaluate(() => window.clicks), 0);
+    });
+  }
 });
 
 test('ChatGPT recovers a stalled pasted-text card and submits its real attachment once', { skip }, async t => {
