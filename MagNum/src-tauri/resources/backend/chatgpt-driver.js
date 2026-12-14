@@ -70,6 +70,15 @@ function normalizePrompt(value) {
   return String(value || '').replace(/\r\n?/g, '\n').replace(/\s+/g, ' ').trim();
 }
 
+function decodeComposerMarkdown(value) {
+  // The composer escapes literal punctuation and spaces and auto-links bare URLs.
+  const tokens = /\[(https?:\/\/[^\s()[\]\\]+)\]\((https?:\/\/[^\s()[\]\\]+)\)|\\([!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])|&#x20;/gi;
+  return value.replace(tokens, (token, label, destination, punctuation) => {
+    if (label !== undefined) return label === destination ? label : token;
+    return punctuation ?? ' ';
+  });
+}
+
 class ChatGptDriver {
   constructor(page) {
     this.page = page;
@@ -383,12 +392,16 @@ class ChatGptDriver {
           return;
         }
         const parts = message.content?.parts;
-        const content = normalizePrompt(Array.isArray(parts) ? parts.filter(part => typeof part === 'string').join('\n') : '');
+        const submittedText = Array.isArray(parts) ? parts.filter(part => typeof part === 'string').join('\n') : '';
+        const content = normalizePrompt(submittedText);
         const hasPastedAttachment = pasted && !content
           && Array.isArray(message.metadata?.attachments) && message.metadata.attachments.length > 0;
         if (content !== expected && !hasPastedAttachment) {
-          submission.rejection = `prompt mismatch, expected ${expected.length}, request ${content.length}`;
-          return;
+          const isMarkdown = message.metadata?.serialization_metadata?.render_format === 'markdown';
+          if (!isMarkdown || normalizePrompt(decodeComposerMarkdown(submittedText)) !== expected) {
+            submission.rejection = `prompt mismatch, expected ${expected.length}, request ${content.length}`;
+            return;
+          }
         }
         const id = payload.conversation_id ?? null;
         if ((id !== null && (typeof id !== 'string' || !id)) || (targetId && targetId !== id)) {

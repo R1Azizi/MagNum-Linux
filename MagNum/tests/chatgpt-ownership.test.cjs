@@ -12,6 +12,14 @@ const WebSocket = require(path.join(backend, 'node_modules/ws'));
 const origin = 'https://chatgpt.com';
 const skip = process.platform !== 'linux' || !process.env.DISPLAY;
 
+function serializeFixturePrompt(text, differentDestination) {
+  const url = 'https://fixture.test/doc';
+  const destination = differentDestination ? 'https://fixture.test/other' : url;
+  return text.replace(/[\\`*#_<>()[\]]/g, ch => '\\' + ch)
+    .replace(/ {2,}/g, spaces => '&#x20;'.repeat(spaces.length))
+    .replaceAll(url, '[' + url + '](' + destination + ')');
+}
+
 test('ChatGPT binds each Send to its own rendered message and saved backend session', { skip }, async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'magnum-chatgpt-ownership-'));
   const workspace = path.join(dir, 'workspace');
@@ -53,7 +61,7 @@ test('ChatGPT binds each Send to its own rendered message and saved backend sess
           id: 'old-unrelated', text: 'Previous transcript containing: ' + text, reply: 'Unrelated saved reply'
         }] } });
       }
-      if (mode === 'wire-mismatch') {
+      if (mode === 'wire-mismatch' || mode === 'markdown-mismatched-link') {
         return route.fulfill({ json: { id: 'wire-mismatch', turns: [{
           id: message.id, text, reply: 'Reply to a different request body'
         }] } });
@@ -105,11 +113,16 @@ test('ChatGPT binds each Send to its own rendered message and saved backend sess
           const text = textarea.value;
           const conversationId = location.pathname.split('/')[2];
           textarea.value = '';
-          const outbound = ${mode === 'wire-mismatch'} ? text + ' added by the fixture' : text;
+          const mode = ${JSON.stringify(mode)};
+          const markdown = mode === 'markdown' || mode === 'markdown-mismatched-link';
+          const serialize = ${serializeFixturePrompt.toString()};
+          const outbound = markdown ? serialize(text, mode === 'markdown-mismatched-link')
+            : mode === 'wire-mismatch' ? text + ' added by the fixture' : text;
+          const metadata = markdown ? { serialization_metadata: { render_format: 'markdown' } } : undefined;
           const response = await fetch(conversationId ? '/backend-api/f/conversation' : '/backend-api/conversation', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'next', conversation_id: conversationId, messages: [{
-              id: crypto.randomUUID(), author: { role: 'user' }, content: { parts: [outbound] }
+              id: crypto.randomUUID(), author: { role: 'user' }, content: { parts: [outbound] }, metadata
             }] })
           });
           const result = await response.json();
@@ -216,6 +229,26 @@ test('ChatGPT binds each Send to its own rendered message and saved backend sess
     'Say hello', 'Reply from chat-2', 'Continue this conversation', 'Verified follow-up'
   ]);
   assert.deepEqual(store.loadSession(first.sessionId).messages.map(message => message.text), ['Say hello', 'Reply from chat-1']);
+
+  const markdownPrompt = 'Use *literal text*, keep    these spaces and visit https://fixture.test/doc.';
+  await t.test('the marked Markdown serialization matches its full plain-text prompt', async () => {
+    mode = 'markdown';
+    assert.equal((await navigate(null)).status, 'ready');
+    const terminal = await run('markdown', null, markdownPrompt);
+    assertSuccess(terminal, 'chat-3', 'Reply from chat-3');
+    const request = requests.at(-1).text;
+    assert.ok(request.includes('&#x20;') && request.includes('[https://fixture.test/doc](https://fixture.test/doc)'));
+  });
+
+  await t.test('a different Markdown link destination is rejected even when its label matches', async () => {
+    mode = 'markdown-mismatched-link';
+    assert.equal((await navigate(null)).status, 'ready');
+    const terminal = await run('markdown-mismatched-link', null, markdownPrompt);
+    assert.equal(terminal.event, 'task_stopped');
+    assert.equal(terminal.promptSent, false);
+    assert.deepEqual(store.loadSession(terminal.sessionId).messages, []);
+    assertSingleTerminal(terminal);
+  });
 
   await t.test('a matching rendered ID cannot override different text in the POST', async () => {
     mode = 'wire-mismatch';
