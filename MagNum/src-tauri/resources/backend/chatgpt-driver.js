@@ -355,30 +355,52 @@ class ChatGptDriver {
   }
 
   observeSubmission(target, text, pasted) {
-    const submission = { request: null, messageId: null, conversationId: null, accepted: false };
+    const submission = { request: null, messageId: null, conversationId: null, accepted: false, rejection: 'no send POST observed' };
     const targetId = conversationId('chatgpt', target);
+    const expected = normalizePrompt(text);
     const onRequest = request => {
-      if (submission.request || request.method() !== 'POST' || request.redirectedFrom()) return;
+      if (submission.request || request.method() !== 'POST') return;
+      const url = new URL(request.url());
+      if (url.origin !== new URL(CHATGPT_URL).origin || !SEND_PATHS.has(url.pathname)) return;
       try {
-        const url = new URL(request.url());
-        if (url.origin !== new URL(CHATGPT_URL).origin || !SEND_PATHS.has(url.pathname)
-            || request.frame() !== this.page.mainFrame()) return;
+        if (request.redirectedFrom() || request.frame() !== this.page.mainFrame()) {
+          submission.rejection = 'unexpected request frame or redirect';
+          return;
+        }
         const payload = request.postDataJSON();
         const messages = payload?.messages;
-        if (payload?.action !== 'next' || !Array.isArray(messages) || messages.length !== 1) return;
+        if (payload?.action !== 'next' || !Array.isArray(messages)) {
+          submission.rejection = 'unexpected action or message list';
+          return;
+        }
+        if (messages.length !== 1) {
+          submission.rejection = `message count ${messages.length}`;
+          return;
+        }
         const [message] = messages;
-        if (message?.author?.role !== 'user' || typeof message.id !== 'string' || !message.id) return;
+        if (message?.author?.role !== 'user' || typeof message.id !== 'string' || !message.id) {
+          submission.rejection = 'user message or ID missing';
+          return;
+        }
         const parts = message.content?.parts;
-        const content = Array.isArray(parts) ? parts.filter(part => typeof part === 'string').join('\n') : '';
-        const hasPastedAttachment = pasted && !normalizePrompt(content)
+        const content = normalizePrompt(Array.isArray(parts) ? parts.filter(part => typeof part === 'string').join('\n') : '');
+        const hasPastedAttachment = pasted && !content
           && Array.isArray(message.metadata?.attachments) && message.metadata.attachments.length > 0;
-        if (normalizePrompt(content) !== normalizePrompt(text) && !hasPastedAttachment) return;
+        if (content !== expected && !hasPastedAttachment) {
+          submission.rejection = `prompt mismatch, expected ${expected.length}, request ${content.length}`;
+          return;
+        }
         const id = payload.conversation_id ?? null;
-        if ((id !== null && (typeof id !== 'string' || !id)) || (targetId && targetId !== id)) return;
+        if ((id !== null && (typeof id !== 'string' || !id)) || (targetId && targetId !== id)) {
+          submission.rejection = 'conversation ID mismatch';
+          return;
+        }
         submission.request = request;
         submission.messageId = message.id;
         submission.conversationId = id;
-      } catch {}
+      } catch {
+        submission.rejection = 'could not read request frame or JSON';
+      }
     };
     const onResponse = response => {
       if (response.request() === submission.request && response.ok()) submission.accepted = true;
@@ -724,7 +746,7 @@ class ChatGptDriver {
         await this.page.waitForTimeout(150);
       }
       const error = this.chatChanged();
-      if (!submission.request) error.message += ' [CHATGPT_REQUEST_NOT_MATCHED]';
+      if (!submission.request) error.message += ` [CHATGPT_REQUEST_NOT_MATCHED] (${submission.rejection})`;
       else if (!submission.accepted) error.message += ' [CHATGPT_REQUEST_NOT_ACCEPTED]';
       else error.message += ' [CHATGPT_RENDERED_TURN_NOT_CONFIRMED]';
       throw error;

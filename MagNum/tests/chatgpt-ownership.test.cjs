@@ -53,6 +53,11 @@ test('ChatGPT binds each Send to its own rendered message and saved backend sess
           id: 'old-unrelated', text: 'Previous transcript containing: ' + text, reply: 'Unrelated saved reply'
         }] } });
       }
+      if (mode === 'wire-mismatch') {
+        return route.fulfill({ json: { id: 'wire-mismatch', turns: [{
+          id: message.id, text, reply: 'Reply to a different request body'
+        }] } });
+      }
       if (mode === 'ambiguous') {
         return route.fulfill({ json: { id: 'ambiguous', turns: [{
           id: message.id + ' other-message', text, reply: 'Ambiguous reply'
@@ -100,10 +105,11 @@ test('ChatGPT binds each Send to its own rendered message and saved backend sess
           const text = textarea.value;
           const conversationId = location.pathname.split('/')[2];
           textarea.value = '';
+          const outbound = ${mode === 'wire-mismatch'} ? text + ' added by the fixture' : text;
           const response = await fetch(conversationId ? '/backend-api/f/conversation' : '/backend-api/conversation', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'next', conversation_id: conversationId, messages: [{
-              id: crypto.randomUUID(), author: { role: 'user' }, content: { parts: [text] }
+              id: crypto.randomUUID(), author: { role: 'user' }, content: { parts: [outbound] }
             }] })
           });
           const result = await response.json();
@@ -210,4 +216,18 @@ test('ChatGPT binds each Send to its own rendered message and saved backend sess
     'Say hello', 'Reply from chat-2', 'Continue this conversation', 'Verified follow-up'
   ]);
   assert.deepEqual(store.loadSession(first.sessionId).messages.map(message => message.text), ['Say hello', 'Reply from chat-1']);
+
+  await t.test('a matching rendered ID cannot override different text in the POST', async () => {
+    mode = 'wire-mismatch';
+    assert.equal((await navigate(null)).status, 'ready');
+    const terminal = await run('wire-mismatch');
+    assert.equal(page.url(), origin + '/c/wire-mismatch');
+    assert.equal(terminal.event, 'task_stopped');
+    assert.equal(terminal.promptSent, false);
+    assert.deepEqual(store.loadSession(terminal.sessionId).messages, []);
+    const error = events.find(event => event.runId === terminal.runId && event.event === 'error');
+    assert.match(error.message, /\[CHATGPT_REQUEST_NOT_MATCHED\] \(prompt mismatch, expected \d+, request \d+\)/);
+    assert.doesNotMatch(error.message, /added by the fixture|Say hello/);
+    assertSingleTerminal(terminal);
+  });
 });
