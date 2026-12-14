@@ -37,20 +37,41 @@ test('ChatGPT sends an ordered multiline first turn once through the active rich
       const button = document.querySelector('button');
       const turns = document.querySelector('#turns');
       const result = window.result = { caretMoves: 0, rewrites: 0, clicks: 0, submissions: 0 };
+      const lines = node => Array.from(node.childNodes).flatMap(child =>
+        child.querySelector?.('p, div') ? lines(child) : [child.textContent]);
+      const draftText = () => lines(editor).join('\\n');
       let restoreSelection;
       editor.addEventListener('input', event => {
         button.disabled = !editor.innerText.trim();
-        if (event.inputType !== 'insertText') return;
-        // A rich-text update can restore a selection inside the existing text.
+        const keyboardInsert = event.inputType === 'insertText';
         clearTimeout(restoreSelection);
         restoreSelection = setTimeout(() => {
           const firstText = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT).nextNode();
           if (!firstText || firstText.length < 5) return;
-          window.getSelection().collapse(firstText, 5);
-          result.caretMoves++;
-          if (window.rewriteKeyboardDraft && editor.lastElementChild) {
-            editor.prepend(editor.lastElementChild);
-            result.rewrites++;
+          if (keyboardInsert) {
+            // A rich-text update can restore a selection inside the existing text.
+            window.getSelection().collapse(firstText, 5);
+            result.caretMoves++;
+            if (window.composerMode === 'rewrite' && editor.lastElementChild) {
+              editor.prepend(editor.lastElementChild);
+              result.rewrites++;
+            }
+          }
+          if (window.composerMode?.startsWith('model')) {
+            const text = window.composerMode === 'model-mismatch' ? draftText() + ' extra text' : draftText();
+            editor.pmViewDesc = {
+              dom: editor,
+              node: { type: { name: 'doc' }, content: { size: text.length }, textBetween: () => text }
+            };
+          }
+          if (window.composerMode === 'model') {
+            // Render two line boundaries inside a word without changing the model.
+            const middle = firstText.splitText(2);
+            middle.splitText(2);
+            const decoration = document.createElement('span');
+            decoration.style.display = 'block';
+            middle.replaceWith(decoration);
+            decoration.append(middle);
           }
         }, 0);
       });
@@ -58,10 +79,9 @@ test('ChatGPT sends an ordered multiline first turn once through the active rich
       document.querySelector('form').onsubmit = async event => {
         event.preventDefault();
         result.submissions++;
-        // Read paragraph blocks through any editing wrappers Chromium leaves around them.
-        const lines = node => Array.from(node.childNodes).flatMap(child =>
-          child.querySelector?.('p, div') ? lines(child) : [child.textContent]);
-        result.text = lines(editor).join('\\n');
+        const doc = editor.pmViewDesc?.node;
+        result.text = doc ? doc.textBetween(0, doc.content.size, '\\n') : draftText();
+        result.rendered = editor.innerText;
         const id = 'fixture-user';
         const response = await fetch('/backend-api/conversation', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -83,11 +103,14 @@ test('ChatGPT sends an ordered multiline first turn once through the active rich
     'Synthetic line ' + i + ': alphabetic sample for rich-text editing.'
   ).join('\n') + '\n\nFinal synthetic line with <literal> & characters and a café.';
   assert.ok(prompt.length > 3000);
-  for (const rewrite of [false, true]) {
-    const name = rewrite ? 'a rich-text rewrite leaves a full-length draft out of order' : 'the caret moves';
+  for (const [mode, name] of [
+    ['caret', 'the caret moves'],
+    ['rewrite', 'a rich-text rewrite leaves a full-length draft out of order'],
+    ['model', 'rendered line boundaries split a word in the document']
+  ]) {
     await t.test(name, async () => {
       await page.goto(origin + '/');
-      await page.evaluate(rewrite => { window.rewriteKeyboardDraft = rewrite; }, rewrite);
+      await page.evaluate(mode => { window.composerMode = mode; }, mode);
       const driver = new ChatGptDriver(page);
       try {
         await driver.sendMessage(prompt);
@@ -102,7 +125,8 @@ test('ChatGPT sends an ordered multiline first turn once through the active rich
       }
       const result = await page.evaluate(() => window.result);
       assert.ok(result.caretMoves > 0);
-      assert.equal(result.rewrites > 0, rewrite);
+      assert.equal(result.rewrites > 0, mode === 'rewrite');
+      if (mode === 'model') assert.match(result.rendered, /Sy\s+nt\s+hetic/);
       assert.equal(result.clicks, 1);
       assert.equal(result.submissions, 1);
       assert.equal(await page.locator('[data-mobile-composer-prompt]').inputValue(), 'Secondary draft');
@@ -110,6 +134,14 @@ test('ChatGPT sends an ordered multiline first turn once through the active rich
       assert.equal(await driver.getChatUrl(), origin + '/c/fixture-rich-text');
     });
   }
+
+  await t.test('matching rendered text cannot override a different document', async () => {
+    await page.goto(origin + '/');
+    await page.evaluate(() => { window.composerMode = 'model-mismatch'; });
+    const driver = new ChatGptDriver(page);
+    await assert.rejects(driver.sendMessage(prompt), { code: 'CHATGPT_COMPOSER_MISMATCH' });
+    assert.equal(await page.evaluate(() => window.result.clicks), 0);
+  });
 });
 
 test('ChatGPT reports why Send was blocked without clicking', { skip }, async t => {

@@ -464,7 +464,15 @@ class ChatGptDriver {
       const composerShell = ed.closest('form') || ed.closest('[data-composer-body]') || document.body;
 
       const isField = ed.tagName === 'TEXTAREA' || ed.tagName === 'INPUT';
-      const val = ((isField ? ed.value : (ed.innerText || ed.textContent)) || '').replace(/\u00a0/g, ' ');
+      let text = isField ? ed.value : (ed.innerText || ed.textContent || '');
+      // innerText includes layout boundaries that are absent from ProseMirror's draft.
+      const desc = ed.matches('.ProseMirror') && ed.pmViewDesc;
+      const doc = desc?.node;
+      if (desc?.dom === ed && doc?.type?.name === 'doc' &&
+          Number.isInteger(doc.content?.size) && typeof doc.textBetween === 'function') {
+        text = doc.textBetween(0, doc.content.size, '\n');
+      }
+      const val = text.replace(/\u00a0/g, ' ');
       const valLen = val.trim().length;
       const hasLiteralPaste = Boolean(!isField && ed.querySelector('[data-prompt-literal-paste]'));
 
