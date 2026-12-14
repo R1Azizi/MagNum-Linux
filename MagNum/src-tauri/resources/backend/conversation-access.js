@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const CHATGPT_USER_TURN_SEL = '[data-message-author-role="user"], [data-turn="user"], [data-user-message], [data-user-message-bubble="true"]';
 const routes = {
   deepseek: ['chat.deepseek.com', /^\/(?:a\/)?chat\/(?:s\/)?[^/]+$/],
   gemini: ['aistudio.google.com', /^\/(?:u\/\d+\/)?prompts\/(?!new_chat$)[^/]+$/],
@@ -107,10 +108,11 @@ async function checkConversation(page, provider, target, diagnose) {
     }
     if (status >= 400) return 'temporary';
     // SPA error banners and conversation turns arrive after the document shell.
-    const result = await page.waitForFunction(({ host, route, expected, turns, composer }) => {
+    const result = await page.waitForFunction(({ host, route, expected, turns, composer, chatgptTurns }) => {
       if (host === 'chat.z.ai' && document.querySelector('#chat-container[data-guest="true"]')) return 'sign_in';
       const notice = Array.from(document.querySelectorAll('[role="alert"], [role="dialog"], [class*="error-page"], [class*="not-found"], mat-snack-bar-container, h1'))
         .filter(el => !el.closest('article, pre, code, [data-turn], [data-message-author-role], ms-chat-turn, ms-code-block, .ds-message, .ds-markdown, [data-virtual-list-item-key], .chat-assistant, .user-message'))
+        .filter(el => !chatgptTurns || !el.closest(chatgptTurns))
         .map(el => el.innerText).join(' ');
       if (/conversation not found|chat not found|session does not exist|conversation (?:was|has been) deleted|prompt not found|chat has been deleted|session not found/i.test(notice)) return 'missing';
       if (/access denied|do not have access|don.t have (?:access|permission)|permission denied|request access/i.test(notice)) return 'denied';
@@ -125,10 +127,11 @@ async function checkConversation(page, provider, target, diagnose) {
       turns: {
         deepseek: '.ds-message, .ds-user-message, .ds-markdown, [class*="chat-message"], [data-message-author-role]',
         gemini: 'ms-chat-turn, ms-prompt-chunk, ms-user-message, ms-model-message',
-        chatgpt: '[data-message-author-role]',
+        chatgpt: `[data-message-author-role], [data-response-body], ${CHATGPT_USER_TURN_SEL}`,
         zai: '#messages-container .chat-assistant, #messages-container .user-message'
       }[provider],
-      composer: 'textarea, [contenteditable="true"]'
+      composer: 'textarea, [contenteditable="true"]',
+      chatgptTurns: provider === 'chatgpt' ? `[data-response-body], ${CHATGPT_USER_TURN_SEL}` : null
     }, { timeout: 12000 }).then(handle => handle.jsonValue()).catch(() => null);
     if (provider === 'zai' && isZaiSignIn(page.url())) return 'sign_in';
     if (result && result !== 'ready') return result;
@@ -138,4 +141,4 @@ async function checkConversation(page, provider, target, diagnose) {
   } catch { return page.isClosed() ? 'disconnected' : 'temporary'; }
 }
 
-module.exports = { remoteProvider, conversationPath, conversationId, sameConversation, isNewPage, checkConversation, diagnosisStatus, accountIdentity };
+module.exports = { CHATGPT_USER_TURN_SEL, remoteProvider, conversationPath, conversationId, sameConversation, isNewPage, checkConversation, diagnosisStatus, accountIdentity };

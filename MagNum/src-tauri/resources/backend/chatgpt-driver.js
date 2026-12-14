@@ -1,13 +1,12 @@
 'use strict';
 
 const path = require('node:path');
-const { checkConversation, conversationId, isNewPage, sameConversation } = require('./conversation-access');
+const { CHATGPT_USER_TURN_SEL: USER_TURN_SEL, checkConversation, conversationId, isNewPage, sameConversation } = require('./conversation-access');
 
 const CHATGPT_URL = 'https://chatgpt.com/';
 const CHATGPT_NEW_CHAT = 'https://chatgpt.com/';
 const CHATGPT_LOGIN_URL = 'https://chatgpt.com/auth/login';
 const SEND_PATHS = new Set(['/backend-api/conversation', '/backend-api/f/conversation']);
-const USER_TURN_SEL = '[data-message-author-role="user"], [data-turn="user"], [data-user-message], [data-user-message-bubble="true"]';
 
 // Covers: Codex-style (ProseMirror), classic (#prompt-textarea), lightweight (textarea)
 const COMPOSER_SEL = [
