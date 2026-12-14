@@ -7,7 +7,7 @@ const CHATGPT_URL = 'https://chatgpt.com/';
 const CHATGPT_NEW_CHAT = 'https://chatgpt.com/';
 const CHATGPT_LOGIN_URL = 'https://chatgpt.com/auth/login';
 const SEND_PATHS = new Set(['/backend-api/conversation', '/backend-api/f/conversation']);
-const USER_TURN_SEL = '[data-message-author-role="user"], [data-turn="user"], [data-user-message]';
+const USER_TURN_SEL = '[data-message-author-role="user"], [data-turn="user"], [data-user-message], [data-user-message-bubble="true"]';
 
 // Covers: Codex-style (ProseMirror), classic (#prompt-textarea), lightweight (textarea)
 const COMPOSER_SEL = [
@@ -724,7 +724,11 @@ class ChatGptDriver {
         }
         await this.page.waitForTimeout(150);
       }
-      throw this.chatChanged();
+      const error = this.chatChanged();
+      if (!submission.request) error.message += ' [CHATGPT_REQUEST_NOT_MATCHED]';
+      else if (!submission.accepted) error.message += ' [CHATGPT_REQUEST_NOT_ACCEPTED]';
+      else error.message += ' [CHATGPT_RENDERED_TURN_NOT_CONFIRMED]';
+      throw error;
     } finally {
       dispose();
     }
@@ -775,6 +779,12 @@ class ChatGptDriver {
         const userTurns = Array.from(document.querySelectorAll(userSel)).filter(visible)
           .filter(el => !el.querySelector(userSel));
         const userIds = userTurns.map(el => {
+          const unit = el.closest('[data-chatgpt-search-unit-key$=":user"][data-chatgpt-search-message-ids]');
+          if (unit) {
+            const id = unit.getAttribute('data-chatgpt-search-message-ids').trim();
+            // The user unit must name one message, even if a list contains the submitted ID.
+            return /\s/.test(id) ? '' : id;
+          }
           const message = el.closest(idSelector) || el.querySelector(idSelector);
           return message?.getAttribute('data-message-id') || message?.getAttribute('data-dil-message-id') || '';
         });
@@ -1003,12 +1013,12 @@ class ChatGptDriver {
       this.replyUrl = null;
       this.replyUserId = null;
       const checkClean = async () => {
-        const cleanPage = await this.page.evaluate(() => {
+        const cleanPage = await this.page.evaluate(userSel => {
           if (location.origin !== 'https://chatgpt.com' || location.pathname !== '/') return false;
-          const hasTurns = document.querySelectorAll('[data-response-body], [data-message-author-role], [data-turn]').length > 0;
+          const hasTurns = Boolean(document.querySelector(`[data-response-body], [data-message-author-role], [data-turn], ${userSel}`));
           const att = document.querySelector('[data-composer-attachments]');
           return !hasTurns && !att?.children.length;
-        }).catch(() => false);
+        }, USER_TURN_SEL).catch(() => false);
         return cleanPage && !(await this.readComposerText());
       };
 
@@ -1027,9 +1037,10 @@ class ChatGptDriver {
       if (navigatedInApp) {
         const deadline = Date.now() + 1500;
         while (Date.now() < deadline) {
-          const ok = await this.page.evaluate(() =>
+          const ok = await this.page.evaluate(userSel =>
             location.origin === 'https://chatgpt.com' && location.pathname === '/' &&
-            document.querySelectorAll('[data-response-body], [data-message-author-role]').length === 0
+            !document.querySelector(`[data-response-body], [data-message-author-role], ${userSel}`),
+            USER_TURN_SEL
           ).catch(() => false);
           if (ok) { isNewPage = true; break; }
           await this.page.waitForTimeout(80);

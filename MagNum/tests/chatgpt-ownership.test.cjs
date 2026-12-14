@@ -53,6 +53,11 @@ test('ChatGPT binds each Send to its own rendered message and saved backend sess
           id: 'old-unrelated', text: 'Previous transcript containing: ' + text, reply: 'Unrelated saved reply'
         }] } });
       }
+      if (mode === 'ambiguous') {
+        return route.fulfill({ json: { id: 'ambiguous', turns: [{
+          id: message.id + ' other-message', text, reply: 'Ambiguous reply'
+        }] } });
+      }
       const conversation = id || 'chat-' + ++nextChat;
       const turns = chats.get(conversation) || [];
       const reply = id ? 'Verified follow-up' : 'Reply from ' + conversation;
@@ -73,15 +78,18 @@ test('ChatGPT binds each Send to its own rendered message and saved backend sess
           container.replaceChildren();
           for (const turn of turns) {
             const user = document.createElement('div');
-            user.dataset.messageAuthorRole = 'user';
-            user.dataset.messageId = turn.id;
-            user.textContent = turn.text;
+            user.dataset.chatgptSearchUnitKey = 'fixture:0:user';
+            user.dataset.chatgptSearchMessageIds = turn.id;
+            const bubble = document.createElement('div');
+            bubble.dataset.userMessageBubble = 'true';
+            bubble.textContent = turn.text;
+            user.append(bubble);
             container.append(user);
             const assistant = document.createElement('div');
             assistant.dataset.turnKey = turn.id;
-            assistant.innerHTML = '<div data-message-author-role="assistant"></div><button aria-label="Good response">Good</button>';
+            assistant.innerHTML = '<div data-response-body></div><button aria-label="Good response">Good</button>';
             const body = assistant.firstChild;
-            body.dataset.messageId = 'answer-' + turn.id;
+            body.dataset.responseBody = 'answer-' + turn.id;
             body.textContent = JSON.stringify({ action: 'finish', params: { summary: turn.reply } });
             container.append(assistant);
           }
@@ -162,8 +170,12 @@ test('ChatGPT binds each Send to its own rendered message and saved backend sess
   const first = await run('first');
   assertSuccess(first, 'chat-1', 'Reply from chat-1');
 
-  for (const [variant, route] of [['replay', 'chat-1'], ['partial', 'unrelated']]) {
-    await t.test(variant === 'replay' ? 'identical prompt on an earlier route' : 'prompt substring on an unrelated route', async () => {
+  for (const [variant, route, name] of [
+    ['replay', 'chat-1', 'identical prompt on an earlier route'],
+    ['partial', 'unrelated', 'prompt substring on an unrelated route'],
+    ['ambiguous', 'ambiguous', 'multiple IDs on the rendered user turn']
+  ]) {
+    await t.test(name, async () => {
       mode = variant;
       assert.equal((await navigate(null)).status, 'ready');
       const terminal = await run(variant);
@@ -184,8 +196,8 @@ test('ChatGPT binds each Send to its own rendered message and saved backend sess
   const second = await run('second');
   assertSuccess(second, 'chat-2', 'Reply from chat-2');
   assert.notEqual(first.sessionId, second.sessionId);
-  assert.ok(requests.slice(0, 4).every(request => request.text === requests[0].text));
-  assert.equal(new Set(requests.slice(0, 4).map(request => request.messageId)).size, 4);
+  assert.ok(requests.slice(0, 5).every(request => request.text === requests[0].text));
+  assert.equal(new Set(requests.slice(0, 5).map(request => request.messageId)).size, 5);
 
   account = 'different-account';
   assert.equal((await navigate(second.sessionId)).status, 'denied');
