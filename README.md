@@ -6,16 +6,16 @@
 
 MagNum connects to your signed-in AI provider and works with a local project. Use chat for questions or give the agent a workspace so it can read files, propose edits, and run supported commands. The app stores chats and workspace state locally. Prompts, selected file contents, and tool output may be sent to the provider you use.
 
-The fork syncs changes from upstream MagNum 0.2.2, including Z.ai support on desktop. Android gets a compact settings layout focused on DeepSeek and updated launcher artwork.
+This fork incorporates upstream MagNum 0.2.7. The [December 15 prerelease](https://github.com/R1Azizi/MagNum-Linux/releases/tag/upstream-0.2.7-sync-ec60313) includes the Linux ChatGPT send and WebKit inspector fixes, plus builds for Linux and Android.
 
-- [Install MagNum 0.2.3 on Linux](#desktop-releases)
-- [Install MagNum 0.2.6 on Android](#android)
+- [Install MagNum 0.2.4 on Linux](#desktop-releases)
+- [Install MagNum 0.2.7 on Android](#android)
 
 ## Android
 
-The signed **MagNum 0.2.6** release APK (`versionCode` **2006**) is for **ARM64 devices (`arm64-v8a`) running Android 7.0 or later**. The fork owner tested this release successfully. The development build was exercised on a Redmi Note 9S running Android 12.
+The signed **MagNum 0.2.7** APK (`versionCode` **2007**) is for **ARM64 devices (`arm64-v8a`) running Android 7.0 or later**. A debug build from the same commit passed a device smoke test on a Redmi Note 9S running Android 12.
 
-1. Download [MagNum 0.2.6 for Android ARM64](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.6-android/MagNum-0.2.6-android-arm64.apk) ([SHA-256 checksum](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.6-android/SHA256SUMS)).
+1. Download [MagNum 0.2.7 for Android ARM64](https://github.com/R1Azizi/MagNum-Linux/releases/download/upstream-0.2.7-sync-ec60313/MagNum-0.2.7-android-arm64.apk) ([SHA-256 checksum](https://github.com/R1Azizi/MagNum-Linux/releases/download/upstream-0.2.7-sync-ec60313/MagNum-0.2.7-android-arm64.apk.sha256)).
 2. Open the APK on your device and allow installation from that source if Android prompts you.
 3. Open MagNum, tap **Sign in to DeepSeek**, and sign in with a DeepSeek email account. Tap **Return to MagNum** when finished.
 4. Use **Chat only** for a conversation, or use **Workspace** to create or import a folder for agent work. MagNum edits its private working copy of an imported folder. The source folder is preserved.
@@ -40,12 +40,12 @@ npm run tauri dev
 
 ### Desktop releases
 
-**MagNum 0.2.3 for Linux x86-64 (`amd64`)** has undergone package verification only.
+**MagNum 0.2.4 for Linux x86-64 (`amd64`)** passed Debian package installation and AppImage launch checks.
 
-- Download the [Debian package](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.3-linux/magnum_0.2.3_amd64.deb) and install it with `sudo apt install ./magnum_0.2.3_amd64.deb`.
-- Download the [AppImage](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.3-linux/magnum_0.2.3_amd64.AppImage), make it executable with `chmod +x magnum_0.2.3_amd64.AppImage`, and run `./magnum_0.2.3_amd64.AppImage`.
+- Download the [Debian package](https://github.com/R1Azizi/MagNum-Linux/releases/download/upstream-0.2.7-sync-ec60313/magnum_0.2.4_amd64.deb) and install it with `sudo apt install ./magnum_0.2.4_amd64.deb`.
+- Download the [AppImage](https://github.com/R1Azizi/MagNum-Linux/releases/download/upstream-0.2.7-sync-ec60313/magnum_0.2.4_amd64.AppImage), make it executable with `chmod +x magnum_0.2.4_amd64.AppImage`, and run `./magnum_0.2.4_amd64.AppImage`.
 
-[SHA-256 checksums](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.3-linux/SHA256SUMS)
+[SHA-256 checksums](https://github.com/R1Azizi/MagNum-Linux/releases/download/upstream-0.2.7-sync-ec60313/SHA256SUMS)
 
 Use a fresh checkout for each release build.
 
