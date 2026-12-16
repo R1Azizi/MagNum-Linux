@@ -14,7 +14,9 @@
     "android:init": "tauri android init",
     "postandroid:init": "node scripts/configure-android.js",
     "android:dev": "tauri android dev",
+    "preandroid:build": "node scripts/configure-android.js",
     "android:build": "tauri android build --apk",
+    "preandroid:build:aab": "node scripts/configure-android.js",
     "android:build:aab": "tauri android build --aab",
     "desktop:build": "tauri build"
   },
