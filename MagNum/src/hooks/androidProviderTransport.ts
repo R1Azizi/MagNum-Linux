@@ -614,7 +614,13 @@ export class AndroidProviderTransport implements ChatTransport {
     this.report('checking');
     this.readyDocument = undefined;
     try {
-      await within(page('navigate', { path: this.current?.path || '/' }), Date.now() + providerTimeout);
+      // A completed run can still be open in the native viewing dialog.
+      for (;;) {
+        const result = await within(page('navigate', { path: this.current?.path || '/' }), Date.now() + providerTimeout);
+        if (result?.state !== 'viewing') break;
+        await pause(1200);
+        if (version !== this.viewVersion || this.readyState !== WebSocket.OPEN || this.run || this.recovering) return;
+      }
     } catch {
       if (version === this.viewVersion) this.report('temporary', 'The Android provider browser could not open.');
     }
@@ -1583,9 +1589,12 @@ Continue the requested task with exactly one fenced JSON action.`;
       case 'show_provider_browser':
       case 'switch_provider_account':
       case 'open_browser':
-      case 'login':
-        void page('show', { signIn: String(this.access === 'sign_in') }).catch(() => this.report('temporary', 'The Android provider browser could not open.'));
+      case 'login': {
+        const viewing = Boolean(this.run);
+        void page('show', { viewing, signIn: String(!viewing && this.access === 'sign_in') })
+          .catch(() => this.report('temporary', 'The Android provider browser could not open.'));
         break;
+      }
       case 'hide_provider_browser':
         void page('hide').catch(() => {});
         break;

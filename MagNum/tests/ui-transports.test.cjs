@@ -203,7 +203,7 @@ test('desktop UI restores a run and scopes approvals, verification and rejected 
   await cooldown.waitFor({ state: 'hidden' });
 });
 
-test('built compact Android UI preserves review and supports bounded file previews', async t => {
+test('built compact Android UI preserves review, provider viewing and bounded file previews', async t => {
   const ui = await openUI(t, {
     viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true,
     userAgent: 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36'
@@ -225,6 +225,9 @@ test('built compact Android UI preserves review and supports bounded file previe
     }
     window.previewCalls = [];
     window.inspectionCalls = [];
+    window.providerShows = [];
+    window.providerNavigations = [];
+    window.providerSubmits = [];
     const previewText = 'é😀'.repeat(1666) + 'éé'; // 10,000 UTF-8 bytes
     const windowResult = (text, stop = 'eof', nextLine = null, nextColumn = null, scannedBytes = 8192) =>
       ({ text, stop, nextLine, nextColumn, scannedBytes });
@@ -233,6 +236,7 @@ test('built compact Android UI preserves review and supports bounded file previe
     window.MessageEvent = class extends NativeMessageEvent {
       constructor(type, init) {
         const packet = typeof init?.data === 'string' ? JSON.parse(init.data) : null;
+        if (packet?.event === 'task_finished') window.fixtureCompletion = packet;
         if (packet?.event === 'android_execution_state' && packet.run && !packet.review && !window.oldAndroidState) {
           window.oldAndroidState = init.data;
         }
@@ -258,6 +262,7 @@ test('built compact Android UI preserves review and supports bounded file previe
       adopted: request.path === '/' && currentPath !== '/', observed: state !== 'filled'
     });
     let turn = 0;
+    let filledPrompt;
     let callbackId = 0;
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => ++callbackId,
@@ -277,18 +282,36 @@ test('built compact Android UI preserves review and supports bounded file previe
               sessionStorage.setItem('runJournal', JSON.stringify(records));
               return {};
             }
-            case 'navigate': currentPath = request.path; return;
-            case 'status': return bound('ready', request);
+            case 'navigate':
+              if (window.providerViewing) return { state: 'viewing' };
+              window.providerNavigations.push(request.path);
+              currentPath = request.path;
+              return;
+            case 'show':
+              window.providerViewing = request.viewing;
+              window.providerShows.push({ ...request, path: currentPath });
+              return;
+            case 'status': return { ...bound('ready', request), presented: window.providerViewing };
             case 'fill':
-              if (!request.prompt.startsWith('TOOL RESULT')) turn = 0;
+              filledPrompt = request.prompt;
+              if (!filledPrompt.startsWith('TOOL RESULT')) turn = 0;
               return bound('filled', request);
-            case 'submit': if (currentPath === '/') currentPath = chat; turn++; return bound('clicked', request);
+            case 'submit':
+              window.providerSubmits.push({ ...request, prompt: filledPrompt });
+              if (currentPath === '/') currentPath = chat;
+              turn++;
+              return bound('clicked', request);
             case 'verify': return bound('verified', request);
-            case 'poll': return { ...bound('reply', request), text: JSON.stringify(turn === 1
-              ? window.proposePatch
-                ? { action: 'patch_file', params: { patches: [{ file: 'test.lua', search: 'return false', replace: 'return true' }] } }
-                : { action: 'execute_command', params: { command: 'lua test.lua' } }
-              : { action: 'finish', params: { summary: 'Android run finished' } }) };
+            case 'poll':
+              if (turn === 2 && window.holdProviderReply) {
+                window.heldProviderTurn = request;
+                return bound('waiting', request);
+              }
+              return { ...bound('reply', request), text: JSON.stringify(turn === 1
+                ? window.proposePatch
+                  ? { action: 'patch_file', params: { patches: [{ file: 'test.lua', search: 'return false', replace: 'return true' }] } }
+                  : { action: 'execute_command', params: { command: 'lua test.lua' } }
+                : { action: 'finish', params: { summary: 'Android run finished' } }) };
           }
         }
         if (command === 'plugin:android-provider|android_agent') {
@@ -460,6 +483,7 @@ test('built compact Android UI preserves review and supports bounded file previe
   assert.ok(await target.isVisible());
   assert.equal(await ui.evaluate(() => sessionStorage.getItem('nativeRun')), runBeforeWait);
   await ui.getByText('content://fixture/project', { exact: true }).waitFor();
+  await ui.evaluate(() => { window.holdProviderReply = true; });
   await ui.getByRole('button', { name: 'اجرا', exact: true }).click();
   await ui.getByText('Android terminal output', { exact: true }).waitFor();
   await reviewEntry.waitFor({ state: 'hidden' });
@@ -467,9 +491,52 @@ test('built compact Android UI preserves review and supports bounded file previe
   assert.equal(await ui.evaluate(() => sessionStorage.getItem('toolCount')), '1');
   await ui.keyboard.press('Escape');
   await ui.locator('main').getByText('Other chat message', { exact: true }).first().waitFor();
+  await ui.waitForFunction(() => window.heldProviderTurn);
+  const heldTurn = await ui.evaluate(() => window.heldProviderTurn);
+  const navigations = await ui.evaluate(() => window.providerNavigations);
+  assert.equal(heldTurn.runId, runBeforeWait);
+  assert.equal(heldTurn.path, '/a/chat/s/ui-test');
+  assert.match(await ui.evaluate(() => window.providerSubmits[1].prompt), /^TOOL RESULT/);
+
+  const openDeepSeek = ui.locator('.mobile-provider-status').getByRole('button', { name: 'باز کردن DeepSeek' });
+  await openDeepSeek.tap();
+  await ui.waitForFunction(() => window.providerShows.length === 1);
+  await ui.evaluate(() => { window.providerViewing = false; });
+  await ui.locator('.mg-model-pill').click();
+  const providerMenu = ui.locator('.provider-menu');
+  const geminiRow = providerMenu.locator('.mg-provider-row').filter({ hasText: 'Gemini' });
+  assert.equal(await geminiRow.getAttribute('aria-disabled'), 'true');
+  assert.equal(await geminiRow.getByRole('button').count(), 0);
+  await providerMenu.getByRole('button', { name: 'نمایش پنجره' }).tap();
+  await ui.waitForFunction(() => window.providerShows.length === 2);
+  assert.deepEqual(await ui.evaluate(() => window.providerShows), Array(2).fill({
+    operation: 'show', viewing: true, signIn: 'false', path: heldTurn.path
+  }));
+  assert.deepEqual(await ui.evaluate(() => window.providerNavigations), navigations);
   assert.equal(await ui.getByText('Android run finished', { exact: true }).count(), 0);
+
+  await ui.evaluate(() => { window.holdProviderReply = false; });
+  await ui.waitForFunction(() => window.fixtureCompletion);
+  assert.deepEqual(await ui.evaluate(() => ({
+    runId: window.fixtureCompletion.runId,
+    outcome: window.fixtureCompletion.outcome,
+    submits: window.providerSubmits.map(({ turnId }) => turnId)
+  })), {
+    runId: runBeforeWait,
+    outcome: 'completed',
+    submits: [await ui.evaluate(() => window.providerSubmits[0].turnId), heldTurn.turnId]
+  });
+  assert.deepEqual(await ui.evaluate(() => window.providerNavigations), navigations);
+  assert.equal(await ui.getByText('Android run finished', { exact: true }).count(), 0);
+
+  await ui.evaluate(() => { window.providerViewing = false; });
   await selectChat('آزمایش پروژه');
   await ui.getByText('Android run finished', { exact: true }).waitFor();
+  await openDeepSeek.tap();
+  await ui.waitForFunction(() => window.providerShows.length === 3);
+  assert.deepEqual(await ui.evaluate(() => window.providerShows.at(-1)), {
+    operation: 'show', viewing: false, signIn: 'false', path: heldTurn.path
+  });
   await ui.getByRole('button', { name: 'نمایش', exact: true }).click();
   await ui.locator('.dropdown-item').getByText('فعالیت', { exact: true }).click();
   const activity = ui.getByRole('region', { name: 'فعالیت اجرا' });

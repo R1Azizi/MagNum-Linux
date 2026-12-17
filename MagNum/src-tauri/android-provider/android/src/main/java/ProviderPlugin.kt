@@ -7,6 +7,7 @@ import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -50,6 +51,7 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
     private var browser: WebView? = null
     private var background: FrameLayout? = null
     private var dialog: Dialog? = null
+    private var viewing = false
     private var notice: TextView? = null
     private var openBrowser: Button? = null
     private var pageError: String? = null
@@ -118,13 +120,20 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
             WebView.setWebContentsDebuggingEnabled(false)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    if (!request.isForMainFrame || trusted(request.url)) return false
+                    if (!request.isForMainFrame) return false
+                    if (viewing) return true
+                    if (trusted(request.url)) return false
                     showExternalNavigation(request.url)
                     return true
                 }
 
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     if (browser !== view) return
+                    if (viewing) {
+                        // Some loads (including form POSTs) bypass shouldOverrideUrlLoading.
+                        view.stopLoading()
+                        return
+                    }
                     generation = UUID.randomUUID().toString()
                     val uri = Uri.parse(url)
                     if (!trusted(uri)) {
@@ -174,8 +183,9 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
         parent.addView(view, params)
     }
 
-    private fun show(view: WebView, signIn: Boolean) {
+    private fun show(view: WebView, viewOnly: Boolean, signIn: Boolean) {
         if (dialog != null) return
+        viewing = viewOnly
         val window = Dialog(activity, android.R.style.Theme_Material_Light_NoActionBar)
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         content.addView(Button(activity).apply {
@@ -185,7 +195,8 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
         content.addView(TextView(activity).also {
             notice = it
             it.setPadding(20, 0, 20, 12)
-            it.text = "chat.deepseek.com · Use DeepSeek email and password for MagNum chat"
+            it.text = if (viewOnly) "Viewing the current DeepSeek run"
+                else "chat.deepseek.com · Use DeepSeek email and password for MagNum chat"
             it.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }, LinearLayout.LayoutParams(-1, -2))
         content.addView(Button(activity).also {
@@ -194,10 +205,25 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
             it.visibility = View.GONE
             it.setOnClickListener { openDeepSeekInBrowser() }
         }, LinearLayout.LayoutParams(-1, -2))
-        move(view, content, LinearLayout.LayoutParams(-1, 0, 1f))
+        if (viewOnly) {
+            val readOnly = object : FrameLayout(activity) {
+                override fun onInterceptTouchEvent(event: MotionEvent) = true
+                override fun onTouchEvent(event: MotionEvent) = true
+                override fun dispatchGenericMotionEvent(event: MotionEvent) = true
+            }.apply {
+                descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+            view.clearFocus()
+            content.addView(readOnly, LinearLayout.LayoutParams(-1, 0, 1f))
+            move(view, readOnly, FrameLayout.LayoutParams(-1, -1))
+        } else {
+            move(view, content, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
         window.setContentView(content)
         window.setOnDismissListener {
             dialog = null
+            viewing = false
             notice = null
             openBrowser = null
             if (browser === view) {
@@ -209,7 +235,7 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
         window.show()
         window.window?.setLayout(-1, -1)
         window.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        if (pageError != null || (signIn && view.url?.let(Uri::parse)?.path != signInPath)) {
+        if (!viewOnly && (pageError != null || (signIn && view.url?.let(Uri::parse)?.path != signInPath))) {
             navigate(view, signInPath)
         }
     }
@@ -360,17 +386,20 @@ class ProviderPlugin(private val activity: Activity) : Plugin(activity) {
         val operation = args.optString("operation")
         activity.runOnUiThread {
             val bound = operation in setOf("fill", "submit", "poll", "verify", "stop", "stop_status")
-            val view = if (bound) browser else view()
+            val viewOnly = operation == "show" && args.optBoolean("viewing")
+            val view = if (bound || viewOnly) browser else view()
             if (view == null) {
                 invoke.resolve(JSObject().put("state", "superseded"))
                 return@runOnUiThread
             }
             when (operation) {
-                "show" -> { show(view, args.optString("signIn") == "true"); invoke.resolve() }
+                "show" -> { show(view, viewOnly, args.optString("signIn") == "true"); invoke.resolve() }
                 "hide" -> { dialog?.dismiss(); invoke.resolve() }
                 "navigate" -> {
                     val path = args.optString("path")
-                    if (path != "/" && !conversation.matches(path)) {
+                    if (viewing) {
+                        invoke.resolve(JSObject().put("state", "viewing"))
+                    } else if (path != "/" && !conversation.matches(path)) {
                         invoke.reject("Invalid DeepSeek conversation.")
                     } else {
                         navigate(view, path)

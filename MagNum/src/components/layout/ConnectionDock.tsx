@@ -121,7 +121,6 @@ export const ConnectionDock: React.FC<ConnectionDockProps> = ({
 
         {isAndroid && active && <button
           type="button"
-          disabled={locked}
           onClick={() => { setOpen(false); onShowBrowser(p); }}
         >{s === 'disconnected' ? t.openDeepSeek : t.showWindow}</button>}
         {!isAndroid && s !== 'disconnected' && (

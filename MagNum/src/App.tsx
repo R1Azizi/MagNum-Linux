@@ -403,7 +403,7 @@ const [theme, setTheme] = useState<'dark' | 'light'>(() => {
                 } as Record<string, string>)[accessStatus]}</p>
                 {accessStatus === 'missing' && <button className="prompt-chip" onClick={newChat}>{t.newChat}</button>}
                 {accessStatus === 'temporary' && <button className="prompt-chip" onClick={reconnect}>{t.retryConnection}</button>}
-                <button className="prompt-chip" disabled={isRunning} onClick={() => sendAction('show_provider_browser')}>
+                <button className="prompt-chip" onClick={() => sendAction('show_provider_browser')}>
                   {accessStatus === 'sign_in' ? t.signInToDeepSeek : t.openDeepSeek}
                 </button>
               </section>
