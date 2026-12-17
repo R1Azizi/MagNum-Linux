@@ -6,16 +6,16 @@
 
 MagNum connects to your signed-in AI provider and works with a local project. Use chat for questions or give the agent a workspace so it can read files, propose edits, and run supported commands. The app stores chats and workspace state locally. Prompts, selected file contents, and tool output may be sent to the provider you use.
 
-This fork incorporates upstream MagNum 0.2.7. The [Linux sync prerelease](https://github.com/R1Azizi/MagNum-Linux/releases/tag/upstream-0.2.7-sync-ec60313) includes the ChatGPT send and WebKit inspector fixes. The [Android 0.2.9 release](https://github.com/R1Azizi/MagNum-Linux/releases/tag/v0.2.9-android) includes the ARM64 build.
+This fork incorporates upstream MagNum 0.2.7. The [Linux sync prerelease](https://github.com/R1Azizi/MagNum-Linux/releases/tag/upstream-0.2.7-sync-ec60313) includes the ChatGPT send and WebKit inspector fixes. The [Android 0.2.10 release](https://github.com/R1Azizi/MagNum-Linux/releases/tag/v0.2.10-android) lets you open the live DeepSeek view while a run is active.
 
 - [Install MagNum 0.2.4 on Linux](#desktop-releases)
-- [Install MagNum 0.2.9 on Android](#android)
+- [Install MagNum 0.2.10 on Android](#android)
 
 ## Android
 
-The signed **MagNum 0.2.9** APK (`versionCode` **2009**) is for **ARM64 devices (`arm64-v8a`) running Android 7.0 or later**. The upstream sync was smoke-tested on a Redmi Note 9S running Android 12 using a debug build and an offline provider fixture.
+The signed **MagNum 0.2.10** APK (`versionCode` **2010**) is for **ARM64 devices (`arm64-v8a`) running Android 7.0 or later**. On Android, you can tap **Open DeepSeek** during a run to watch the live conversation in read-only mode. Tap **Return to MagNum** or use Android Back to return to the app.
 
-1. Download [MagNum 0.2.9 for Android ARM64](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.9-android/MagNum-0.2.9-android-arm64.apk) ([SHA-256 checksum](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.9-android/MagNum-0.2.9-android-arm64.apk.sha256)).
+1. Download [MagNum 0.2.10 for Android ARM64](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.10-android/MagNum-0.2.10-android-arm64.apk) ([SHA-256 checksum](https://github.com/R1Azizi/MagNum-Linux/releases/download/v0.2.10-android/MagNum-0.2.10-android-arm64.apk.sha256)).
 2. Open the APK on your device and allow installation from that source if Android prompts you.
 3. Open MagNum, tap **Sign in to DeepSeek**, and sign in with a DeepSeek email account. Tap **Return to MagNum** when finished.
 4. Use **Chat only** for a conversation, or use **Workspace** to create or import a folder for agent work. MagNum edits its private working copy of an imported folder. The source folder is preserved.
